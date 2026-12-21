@@ -1,23 +1,39 @@
 """Run-scoped standardized workbook extraction APIs."""
 import json
 import logging
+import lzma
+import os
+import stat
+import zipfile
+import zlib
+from io import BytesIO
 from typing import Literal
+from xml.etree import ElementTree
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
+from openpyxl import load_workbook
 from sqlalchemy import select
 from sqlalchemy.orm import load_only
 from starlette.concurrency import run_in_threadpool
 
+from config import REVIEW_MAX_UPLOAD_BYTES, setting, settings_scope
 from db.session import SessionLocal
-from db.models import ReviewRun, System, WorkbookExtraction
-from services.domain_catalog import ReviewDomainError, category_fields, normalize_review_domain_filter, stored_review_domain
+from db.models import K8SWorkbookExtraction, ReviewRun, System, WorkbookExtraction
+from services.domain_catalog import ReviewDomainError, category_fields, normalize_review_domain_filter, rule_family, stored_review_domain
+from services.material_archive import _member_path
+from services.material_workbooks import password_header
 from services.report_export import ReportExportLimitError, report_response_headers, sanitize_filename_component, system_display_name
 from services.workbook_export import build_extractions_xlsx, build_monitor_xlsx
 from services.monitor_command_service import generate_monitor_commands, monitor_sheet_candidate
-from services.source_evidence import EvidencePreviewError, _archive_for_run
-from services.topology_image import TOPOLOGY_SHEET
+from services.source_evidence import (
+    EvidencePreviewError, EvidencePreviewSource, _archive_for_run, _matching_members,
+    _read_source_member, preview_deadline, sensitive_member,
+)
+from services.topology_image import TOPOLOGY_SHEET, _xml
 from services.workbook_extraction_service import (
+    MAX_MEMBER_BYTES, MAX_MEMBERS, MAX_TOTAL_BYTES, MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_CELLS,
+    TEMPLATES, workbook_candidates,
     WorkbookRowPage, enqueue_summary_retry, extraction_summary, list_run_extractions, read_topology_picture, row_matches_search,
 )
 from services.request_runtime import run_heavy
@@ -26,6 +42,7 @@ router = APIRouter(tags=["标准清单信息"])
 logger = logging.getLogger(__name__)
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 HeaderView = Literal["original", "current"]
+SourceKind = Literal["assets", "devices", "interfaces", "k8s"]
 
 
 def _download_snapshot(system_id, run_id, export_type, review_domain=None):
@@ -137,6 +154,108 @@ async def get_extraction_metadata(system_id: int, run_id: int | None = Query(Non
 @router.get("/systems/{system_id}/extractions/rows")
 async def get_extraction_rows(system_id: int, workbook_type: str = Query(..., pattern="^(interfaces|assets|k8s|devices|accounts)$"), sheet_name: str = Query(..., min_length=1, max_length=200), run_id: int | None = Query(None, ge=1), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), q: str = Query("", max_length=200), review_domain: str | None = Query(None), source_review_domain: str | None = Query(None), header_view: HeaderView = "original"):
     return await run_heavy(_extraction_response, system_id, run_id, "rows", workbook_type, sheet_name, offset, limit, q, review_domain, source_review_domain, header_view)
+
+
+def _source_snapshot(db, system_id, run_id, kind):
+    model = K8SWorkbookExtraction if kind == "k8s" else WorkbookExtraction
+    query = select(ReviewRun, model.status, model.source_run_id, model.source_file).join(
+        model, model.review_run_id == ReviewRun.id,
+    ).options(load_only(
+        ReviewRun.id, ReviewRun.system_id, ReviewRun.review_domain, ReviewRun.domain, ReviewRun.review_type,
+    )).where(ReviewRun.id == run_id, ReviewRun.system_id == system_id, model.system_id == system_id)
+    if model is WorkbookExtraction:
+        query = query.where(model.workbook_type == kind)
+    return db.execute(query).one_or_none()
+
+
+def _workbook_source(db, system_id, run_id, kind):
+    missing = {"code": "WORKBOOK_SOURCE_NOT_FOUND", "message": "该轮没有可下载的源工作簿。"}
+    snapshot = _source_snapshot(db, system_id, run_id, kind)
+    if not snapshot or not snapshot.source_file or not snapshot.source_run_id:
+        raise HTTPException(404, detail=missing)
+    run = snapshot.ReviewRun
+    domain = stored_review_domain(run.review_domain, run.domain)
+    # Inherited extractions store the original ready run, even after several rechecks.
+    if snapshot.status == "inherited" and snapshot.source_run_id != run_id:
+        origin = _source_snapshot(db, system_id, snapshot.source_run_id, kind)
+    elif snapshot.status == "ready" and snapshot.source_run_id == run_id:
+        origin = snapshot
+    else:
+        raise HTTPException(404, detail=missing)
+    if (not origin or origin.status != "ready" or origin.source_run_id != origin.ReviewRun.id
+            or origin.source_file != snapshot.source_file
+            or stored_review_domain(origin.ReviewRun.review_domain, origin.ReviewRun.domain) != domain):
+        raise HTTPException(404, detail=missing)
+    family = rule_family(domain)
+    path = _member_path(origin.source_file)
+    if (kind == "accounts" or kind not in TEMPLATES.get(family, {}) or sensitive_member(path)
+            or not workbook_candidates(path, family, kind)):
+        raise HTTPException(404, detail=missing)
+    return EvidencePreviewSource(_archive_for_run(db, origin.ReviewRun), path, None, exact_path=True)
+
+
+def _read_workbook_source(source):
+    # Use the same protected, exact-path archive reader as evidence preview.
+    with source.archive.open("rb") as stream:
+        if os.fstat(stream.fileno()).st_size > setting("REVIEW_MAX_UPLOAD_BYTES", REVIEW_MAX_UPLOAD_BYTES):
+            raise ValueError("Upload limit exceeded")
+        with zipfile.ZipFile(stream) as archive:
+            [(name, info)] = _matching_members(archive, source, preview_deadline())
+            if any(entry.file_size > MAX_MEMBER_BYTES for entry in archive.infolist()):
+                raise ValueError("Archive member limit exceeded")
+            content = _read_source_member(archive, info, name)
+    # An extra or hidden account sheet cannot be removed from an original-byte download.
+    with zipfile.ZipFile(BytesIO(content)) as book:
+        entries = book.infolist()
+        if len(entries) > MAX_MEMBERS or sum(entry.file_size for entry in entries) > MAX_TOTAL_BYTES:
+            raise ValueError("Workbook limit exceeded")
+        parts = set()
+        for entry in entries:
+            part = _member_path(entry.orig_filename).casefold()
+            if (part in parts or "vbaproject" in part or stat.S_ISLNK(entry.external_attr >> 16)
+                    or entry.flag_bits & 1 or entry.file_size > MAX_MEMBER_BYTES):
+                raise ValueError("Unsafe workbook member")
+            parts.add(part)
+        sheets = _xml(book, "xl/workbook.xml").findall(".//{*}sheet")
+        if not sheets or any(sensitive_member("".join(sheet.get("name", "").split())) for sheet in sheets):
+            raise ValueError("Unavailable workbook")
+    # Inspect hidden and non-template sheets too. Never strip data from an original download.
+    workbook = load_workbook(BytesIO(content), read_only=True, keep_links=False)
+    try:
+        if len(workbook.worksheets) > MAX_SHEETS:
+            raise ValueError("Workbook limit exceeded")
+        cells = 0
+        for sheet in workbook.worksheets:
+            sheet.reset_dimensions()
+            for number, row in enumerate(sheet.iter_rows(values_only=True), 1):
+                cells += len(row)
+                if number > MAX_ROWS or len(row) > MAX_COLUMNS or cells > MAX_CELLS:
+                    raise ValueError("Workbook limit exceeded")
+                if any(isinstance(value, str) and password_header(value) for value in row):
+                    raise ValueError("Unavailable workbook")
+    finally:
+        workbook.close()
+    return content
+
+
+@settings_scope()
+def _download_workbook_source(system_id, run_id, kind):
+    try:
+        with SessionLocal() as db:
+            source = _workbook_source(db, system_id, run_id, kind)
+        content = _read_workbook_source(source)
+    except (EvidencePreviewError, OSError, ValueError, KeyError, EOFError, RuntimeError, ElementTree.ParseError,
+            zipfile.BadZipFile, lzma.LZMAError, zlib.error):
+        raise HTTPException(409, detail={"code": "WORKBOOK_SOURCE_UNAVAILABLE",
+                                         "message": "源工作簿已不可用或无法安全下载，请核对原始材料。"}) from None
+    stem = sanitize_filename_component(source.path.rsplit("/", 1)[-1][:-5]) or kind
+    headers = report_response_headers(f"{stem}.xlsx", run_id, "xlsx")
+    return Response(content=content, media_type=XLSX_MIME, headers=headers)
+
+
+@router.get("/systems/{system_id}/runs/{run_id}/extractions/source/{kind}.xlsx", summary="下载本轮提取的源工作簿")
+async def download_workbook_source(kind: SourceKind, system_id: int = Path(ge=1), run_id: int = Path(ge=1)):
+    return await run_heavy(_download_workbook_source, system_id, run_id, kind, wait_timeout=1)
 
 
 def _topology_picture_response(system_id: int, run_id: int, image_id: str):

@@ -12,7 +12,10 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from config import UPLOAD_DIR, settings_scope
-from db.models import ReviewRun, ReviewTask, System
+from db.models import ReviewRun, ReviewTask, System, WorkbookExtraction, K8SWorkbookExtraction
+from pipeline.asset_evidence import ASSET_ITEMS, HostEvidence
+from services.asset_ledger import validation
+from services.asset_ledger.review_assets import RULES_VERSION, admitted_rows
 from db.transactions import begin_write
 from pipeline.orchestrator import run as run_pipeline
 from services.contact_service import stage_replace_system_contacts
@@ -170,6 +173,33 @@ def _load_task_input(
         )
 
 
+def _inherited_hosts(db, task, basis):
+    if ASSET_ITEMS.intersection(basis["failed_item_names"]):
+        return None
+    checked = next((item.get("workbook_validation") for item in basis["previous_report"].get("check_results", ())
+                    if item.get("item_name") in ASSET_ITEMS), None)
+    if not checked or checked.get("rules_version") != RULES_VERSION or checked.get("status") != "passed":
+        return None
+    kind = "devices" if basis["previous_report"].get("review_domain") == "S-OS" else "assets"
+    snapshot = db.scalar(select(WorkbookExtraction).where(
+        WorkbookExtraction.system_id == task.system_id, WorkbookExtraction.review_run_id == task.base_run_id,
+        WorkbookExtraction.workbook_type == kind, WorkbookExtraction.status.in_(("ready", "inherited"))))
+    if not snapshot or not snapshot.source_run_id:
+        return None
+    sheets = json.loads(snapshot.comparison_json)
+    tables = {}
+    for code in ("physical_host", "cloud_host", "database_server"):
+        sheet = validation.find_sheet(sheets, code)
+        if sheet:
+            result = validation.inspect_table(sheet, code, current=True, review=True)
+            if result["schema_mismatch"] or result["violations"]:
+                return None
+            tables[code] = list(admitted_rows(code, result, []))
+    evidence = HostEvidence(inherited=True)
+    evidence.inventory.index(tables, [])
+    return evidence if evidence.inventory.by_name else None
+
+
 def _calculate(
     task: TaskInput,
     session_factory: Callable[[], Session],
@@ -220,11 +250,14 @@ def _calculate(
                 task.base_run_id,
                 task.requested_review_domain or task.requested_domain,
             )
+            inherited_hosts = _inherited_hosts(db, task, basis) if parsed is not None else None
         if not basis["needs_recheck"]:
             raise ReviewTaskRunError("RECHECK_BASE_RUN_STALE", "复审基准已无需复审，请重新确认。")
         pipeline_kwargs = {"target_item_names": basis["failed_item_names"]}
         if parsed is not None:
             pipeline_kwargs["parsed_workbooks"] = parsed
+            if inherited_hosts:
+                pipeline_kwargs["inherited_hosts"] = inherited_hosts
         requested_review = task.requested_review_domain or basis["previous_report"].get("review_domain") or task.requested_domain or basis["previous_report"].get("domain")
         if requested_review:
             pipeline_kwargs["requested_domain"] = requested_review
@@ -359,7 +392,14 @@ def _persist_result(
                     checks = [item for item in prepared.report.get("check_results", ()) if item.get("workbook_validation")]
                     if len(checks) != 2 or any(item["workbook_validation"]["status"] != "passed" for item in checks):
                         raise ReviewTaskRunError("TARGET_ASSET_VALIDATION_FAILED", "目标域必需清单未通过校验，原域已保留。")
-                if db.get_bind().dialect.name == "postgresql":
+                if prepared.report.get("asset_review_version"):
+                    expected = {"devices", "accounts"} if run.review_domain == "S-OS" else {"assets", "interfaces"}
+                    ready = {row.workbook_type for row in extractions if isinstance(row, WorkbookExtraction)
+                             and row.status == "ready" and row.source_file and row.comparison_json}
+                    if (not expected <= ready or any(isinstance(row, K8SWorkbookExtraction) and row.status != "ready"
+                                                      for row in extractions)):
+                        raise ReviewTaskRunError("TARGET_ASSET_VALIDATION_FAILED", "目标域审核快照不完整，原域已保留。")
+                elif db.get_bind().dialect.name == "postgresql":
                     from services.asset_ledger.sync import ERROR_STATES, enqueue_sync, sync_run
                     db.flush()
                     validated = sync_run(db, run.id, domain_locked=True)

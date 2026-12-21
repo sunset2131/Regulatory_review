@@ -13,8 +13,11 @@ from datetime import date, datetime, time, timedelta
 from itertools import islice
 from io import BytesIO
 from pathlib import PurePosixPath, PureWindowsPath
+from xml.etree import ElementTree
 
 from openpyxl import load_workbook
+from openpyxl.utils.cell import get_column_letter, range_boundaries
+from PIL import Image
 from sqlalchemy import JSON, Text, case, cast, func, select
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, aliased, defer, load_only
@@ -26,7 +29,7 @@ from pipeline.archive_handler import _fix_filename, sanitize_os_account_workbook
 from services.material_privacy import redact_material_payload, redact_material_text
 from services.domain_catalog import category_fields, normalize_review_domain_filter, rule_family, stored_review_domain
 from services.review_domain_state import latest_run_ids, run_domain_condition
-from services.topology_image import TOPOLOGY_SHEET, topology_images
+from services.topology_image import RELATIONSHIP_NS, TEMPLATE_EXAMPLE_ID, TOPOLOGY_SHEET, _relationships, _xml, topology_images
 from services.asset_ledger.validation import is_ignorable_k8s_matrix_row, is_k8s_sheet_name
 from services.asset_ledger.registry import NEW_OS_TABLES, TABLES, WORKBOOK_TABLES, normalize_header
 from services.asset_ledger import validation
@@ -178,6 +181,157 @@ def extract_workbooks(archive_bytes: bytes, domain: str, *, new_review=False) ->
         return {kind: _failed("ARCHIVE_INVALID", "审核材料压缩包无法读取。") for kind in templates}
 
 
+def _worksheet_parts(package):
+    workbook = "xl/workbook.xml"
+    paths = _relationships(package, workbook, "worksheet")
+    return {sheet.get("name"): paths.get(sheet.get(RELATIONSHIP_NS + "id"))
+            for sheet in _xml(package, workbook).findall(".//{*}sheet")}
+
+
+def _topology_pictures(package, part):
+    for drawing in _xml(package, part).findall("{*}drawing"):
+        path = _relationships(package, part, "drawing")[drawing.get(RELATIONSHIP_NS + "id")]
+        targets = None
+        for anchor in _xml(package, path):
+            if anchor.tag.rsplit("}", 1)[-1] not in {"oneCellAnchor", "twoCellAnchor", "absoluteAnchor"}:
+                continue
+            for picture in anchor.findall(".//{*}pic"):
+                blip = picture.find(".//{*}blip")
+                if blip is None:
+                    raise ValueError
+                if targets is None:
+                    targets = _relationships(package, path, "image")
+                yield targets[blip.get(RELATIONSHIP_NS + "embed")]
+
+
+def _review_topology_images(package, parts):
+    """Check every submitted image. The legacy reader silently skipped bad or excess images."""
+    size = count = 0
+    examples = set()
+    for title, part in sorted(parts.items(), key=lambda item: item[0] != TOPOLOGY_SHEET):
+        if not title.startswith(TOPOLOGY_SHEET):
+            continue
+        suffix = title[len(TOPOLOGY_SHEET):]
+        if suffix and not (suffix.strip("-－–—_＿ 　") and re.fullmatch(r"[0-9０-９]+|[-－–—_＿ 　].+", suffix)):
+            continue
+        try:
+            for path in _topology_pictures(package, part):
+                if path in examples:
+                    continue
+                entry = package.getinfo(path)
+                if not path.startswith("xl/media/") or entry.file_size > 200 * entry.compress_size:
+                    raise ValueError
+                if entry.file_size > 10 * 1024 * 1024:
+                    raise WorkbookExtractionError("TOPOLOGY_LIMIT", "每张系统拓扑图不能超过 10 MB。")
+                data = package.read(entry)
+                digest = hashlib.sha256(data).hexdigest()
+                if digest == TEMPLATE_EXAMPLE_ID:
+                    examples.add(path)
+                    continue
+                size += len(data)
+                count += 1
+                if size > 40 * 1024 * 1024 or count > 10:
+                    raise WorkbookExtractionError("TOPOLOGY_LIMIT", "系统拓扑图最多 10 张，合计不能超过 40 MB。")
+                with Image.open(BytesIO(data), formats=("PNG", "JPEG")) as image:
+                    width, height = image.size
+                    if max(width, height) > 20_000 or width * height > 40_000_000:
+                        raise WorkbookExtractionError("TOPOLOGY_LIMIT", "系统拓扑图单边不超过 20000 像素，总像素不超过 4000 万。")
+                    media_type = "image/png" if image.format == "PNG" else "image/jpeg"
+                    image.verify()
+                yield {"id": digest, "media_type": media_type, "width": width, "height": height,
+                       "source_sheet": title}, data
+        except (KeyError, ValueError, OSError, RuntimeError, SyntaxError, EOFError, Image.DecompressionBombError,
+                ElementTree.ParseError, zipfile.BadZipFile) as exc:
+            raise WorkbookExtractionError("TOPOLOGY_INVALID", f"《{title}》存在无效图片或绘图关系，请嵌入完整的 PNG 或 JPEG 图片。") from exc
+
+
+_REVIEW_IDENTITY_COLUMNS = {
+    **validation.REVIEW_REQUIRED,
+    "interface": {"interface_name", "provider", "url_or_address", "interface_purpose"},
+    "k8s_service": {"cluster_name", "namespace_name", "service_name", "image_name", "image_registry", "image_version"},
+    "certificate": {"domain_name", "certificate_type", "deployed_component", "server_name"},
+}
+
+
+def _review_data_row(code, columns, title, number, row, cached, values):
+    """Check before serializing dates or losing the distinction between an Excel error and text."""
+    if validation.is_example_row(values):
+        return
+    if code == "system_profile" and number != 2:
+        return  # The operations block has its own headers and validation.
+    if code in {"filesystem_plan", "user_plan", "certificate"}:
+        computed = "remaining_days" if code == "certificate" else "ip_address"
+        index = columns.index(computed)
+        if index < len(row) and row[index].data_type == "f":
+            if all(field in {computed, "sequence_no"} or value in (None, "") for field, value in zip(columns, values)):
+                values[:] = [None] * len(values)
+                return
+            if computed == "ip_address" and cached[index].value is None:
+                host = f"{get_column_letter(columns.index('host_or_group') + 1)}{number}"
+                # An uncached template lookup requests the same inventory default as an empty IP.
+                if row[index].value in (
+                    f'=IFERROR(INDEX(HostBusinessIPs,MATCH({host},HostNames,0)),"")',
+                    f'=IF({host}="","",IFERROR(INDEX(HostBusinessIPs,MATCH(TRUE,INDEX((HostNames&"")=({host}&""),0),0)),""))',
+                ):
+                    values[index] = None
+    for index, (field, raw, cell) in enumerate(zip(columns, row, cached)):
+        if field not in _REVIEW_IDENTITY_COLUMNS[code]:
+            continue
+        problem = None
+        if "e" in (raw.data_type, cell.data_type):
+            problem = "含 Excel 错误，请检查原单元格。"
+        elif raw.data_type == "f" and (not isinstance(cell.value, str) or not cell.value.strip()):
+            problem = "公式没有有效的文本结果，请将计算结果粘贴为实际值。"
+        elif field == "host_or_group" and cell.value is not None and not isinstance(cell.value, str):
+            problem = "主机名须为文本，请将该列设为文本后重新输入，保留编号和前导零。"
+        if problem:
+            raise WorkbookExtractionError("WORKBOOK_CELL_INVALID", f"《{title}》{get_column_letter(index + 1)}{number} {problem}")
+
+
+def _review_merges(content, part, title, code, columns, matrix, formula_names):
+    """Fill only explicit vertical merges on rows that have their own data."""
+    header = 2 if code == "k8s_service" else 1
+    name_col = columns.index("interface_name") + 1 if code == "interface" else None
+    ranges = []
+    with zipfile.ZipFile(BytesIO(content)) as package, package.open(part) as stream:
+        for _, element in ElementTree.iterparse(stream):
+            if element.tag.endswith("}mergeCell"):
+                try:
+                    left, start, right, end = range_boundaries(element.get("ref", ""))
+                    if not all((left, start, right, end)) or start > end or left > right:
+                        raise ValueError
+                except ValueError as exc:
+                    raise WorkbookExtractionError("WORKBOOK_MERGE_INVALID", f"《{title}》存在无效合并范围。") from exc
+                if end > header and (name_col is None or left <= name_col <= right):
+                    if start <= header or left != right or right > len(columns) or end > MAX_ROWS:
+                        raise WorkbookExtractionError("WORKBOOK_MERGE_INVALID", f"《{title}》第 {start} 行仅允许在数据区单列纵向合并。")
+                    ranges.append((left - 1, start, end))
+                    if len(ranges) > MAX_CELLS:
+                        raise WorkbookExtractionError("WORKBOOK_MERGE_INVALID", f"《{title}》合并区域过多。")
+            element.clear()
+    if not ranges:
+        return
+    occupied = {number for number, values in enumerate(matrix, 1)
+                if any(value not in (None, "") and field != "sequence_no" for field, value in zip(columns, values))}
+    last = {}
+    for index, start, end in sorted(ranges):
+        address = f"《{title}》{get_column_letter(index + 1)}{start}"
+        if start <= last.get(index, 0):
+            raise WorkbookExtractionError("WORKBOOK_MERGE_INVALID", f"{address} 存在重叠合并区域。")
+        last[index] = end
+        if start > len(matrix):
+            continue
+        anchor = matrix[start - 1][index]
+        if name_col and (start in formula_names or not str(anchor or "").strip()):
+            raise WorkbookExtractionError("WORKBOOK_MERGE_INVALID", f"{address} 请在合并区域首格填写有效接口名称。")
+        for number in range(start + 1, min(end, len(matrix)) + 1):
+            target = matrix[number - 1]
+            if target[index] not in (None, ""):
+                raise WorkbookExtractionError("WORKBOOK_MERGE_INVALID", f"《{title}》{get_column_letter(index + 1)}{number} 合并区域子格有值，请取消合并后核对。")
+            if number in occupied:
+                target[index] = anchor
+
+
 def parse_workbook(content: bytes, kind: str, source_file: str, *, new_review=False) -> dict:
     images = []
     with zipfile.ZipFile(BytesIO(content)) as package:
@@ -186,8 +340,10 @@ def parse_workbook(content: bytes, kind: str, source_file: str, *, new_review=Fa
             raise WorkbookExtractionError("WORKBOOK_EXPANSION_LIMIT", "工作簿内部解压数据超过限制。")
         if any("vbaProject" in entry.filename for entry in entries):
             raise WorkbookExtractionError("WORKBOOK_MACROS_UNSUPPORTED", "仅支持无宏 XLSX 清单。")
+        parts = _worksheet_parts(package) if new_review and kind in {"assets", "interfaces", "k8s"} else {}
         if kind == "assets":
-            images = [info for info, _ in topology_images(package)]
+            pictures = _review_topology_images(package, parts) if new_review else topology_images(package)
+            images = [info for info, _ in pictures]
     if kind == "accounts":
         content = sanitize_os_account_workbook_bytes(content, current=new_review)
     formulas = load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
@@ -213,7 +369,13 @@ def parse_workbook(content: bytes, kind: str, source_file: str, *, new_review=Fa
                     and not {"物理主机清单", "云主机清单"}.intersection(formulas.sheetnames)):
                 raise WorkbookExtractionError("WORKBOOK_LEGACY_TEMPLATE", "请使用含物理主机与云主机清单的新版工作簿。")
         sheets, summary, comparison, cell_count = [], [], [], 0
+        seen_sheets = set()
         for sheet in formulas.worksheets:
+            if new_review:
+                title = "容器资产清单" if is_k8s_sheet_name(sheet.title) else normalize_header(sheet.title)
+                if title in allowed_sheets and title in seen_sheets:
+                    raise WorkbookExtractionError("SHEET_AMBIGUOUS", "清单中存在同名或等价工作表，请核对后每类保留一张。")
+                seen_sheets.add(title)
             if allowed_sheets is not None and normalize_header(sheet.title) not in allowed_sheets:
                 continue
             if (sheet.max_row or 0) > MAX_ROWS or (sheet.max_column or 0) > MAX_COLUMNS:
@@ -221,14 +383,29 @@ def parse_workbook(content: bytes, kind: str, source_file: str, *, new_review=Fa
             cell_count += (sheet.max_row or 0) * (sheet.max_column or 0)
             if cell_count > MAX_CELLS:
                 raise WorkbookExtractionError("WORKBOOK_CELL_LIMIT", "工作簿单元格总量超过限制。")
-            matrix = []
-            cached_rows = values_book[sheet.title].iter_rows(values_only=True)
+            matrix, columns, formula_names, code = [], (), set(), None
+            container = kind == "k8s" or (kind == "assets" and is_k8s_sheet_name(sheet.title))
+            if new_review:
+                code = "k8s_service" if container else "os_host_account" if kind == "accounts" else next(
+                    (candidate for candidate in codes if normalize_header(TABLES[candidate]["sheet"]) == normalize_header(sheet.title)), None)
+            cached_rows = values_book[sheet.title].iter_rows()
             for row_number, (row, cached) in enumerate(zip(sheet.iter_rows(), cached_rows), 1):
                 if row_number > MAX_ROWS or len(row) > MAX_COLUMNS:
                     raise WorkbookExtractionError("WORKBOOK_CELL_LIMIT", "工作簿单元格总量或行列数超过限制。")
-                values = [_cell(value, cell) for cell, value in zip(row, cached)]
+                values = [_cell(cell.value, raw) for raw, cell in zip(row, cached)]
+                if new_review and code in _REVIEW_IDENTITY_COLUMNS:
+                    if row_number == (2 if container else 1):
+                        fields = validation.header_fields(code, values, current=True)
+                        columns = tuple(field for _, field in fields or ())
+                    elif columns:
+                        _review_data_row(code, columns, sheet.title, row_number, row, cached, values)
+                        if code == "interface" and any(field == "interface_name" and cell.data_type == "f"
+                                                       for field, cell in zip(columns, row)):
+                            formula_names.add(row_number)
                 matrix.append(values)
-            if kind == "k8s" or (kind == "assets" and is_k8s_sheet_name(sheet.title)):
+            if columns and code in {"interface", "k8s_service"}:
+                _review_merges(content, parts[sheet.title], sheet.title, code, columns, matrix, formula_names)
+            if container:
                 table = _parse_k8s_sheet(sheet.title, matrix, fixed_header=new_review)
                 if table is not None:
                     sheets.append(table)
@@ -282,13 +459,16 @@ def parse_workbook(content: bytes, kind: str, source_file: str, *, new_review=Fa
                         summary.append({"section": section, "headers": matrix[header_index], "rows": section_rows})
                 continue
             if new_review:
-                code = "os_host_account" if kind == "accounts" else next((candidate for candidate in codes if normalize_header(TABLES[candidate]["sheet"]) == normalize_header(sheet.title)), None)
                 if code and validation.header_fields(code, headers, current=True) is None:
                     comparison[-1] = {**table, "rows": []}
                     continue
             sheets.append(table)
             if kind == "assets" and sheet.title != "填写说明":
                 summary.append({"sheet": sheet.title, "headers": headers, "rows": [record["values"] for record in rows if not _example(record["values"])]})
+        if images and not any(sheet["name"] == TOPOLOGY_SHEET for sheet in sheets):
+            table = {"name": TOPOLOGY_SHEET, "headers": [], "rows": [], "images": images}
+            comparison.append(table)
+            sheets.append(table)
         if kind == "k8s" and not sheets:
             raise WorkbookExtractionError("WORKBOOK_EMPTY", "容器 K8S 清单没有可读取的表头。")
         if not comparison or not any(sheet["headers"] for sheet in comparison):
@@ -321,6 +501,13 @@ def read_topology_picture(archive_path, source_file: str, image_id: str):
             if len(matches) != 1 or matches[0].file_size > MAX_MEMBER_BYTES or matches[0].flag_bits & 1:
                 return None
             with zipfile.ZipFile(BytesIO(archive.read(matches[0]))) as book:
+                try:
+                    for descriptor, data in _review_topology_images(book, _worksheet_parts(book)):
+                        if descriptor["id"] == image_id:
+                            return descriptor, data
+                except (WorkbookExtractionError, KeyError, ElementTree.ParseError, ValueError):
+                    # Older snapshots could include GIF/WEBP or larger individual files.
+                    pass
                 return next(((descriptor, data) for descriptor, data in topology_images(book) if descriptor["id"] == image_id), None)
     except (OSError, RuntimeError, ValueError, zipfile.BadZipFile):
         return None
@@ -1116,18 +1303,27 @@ def _cell(value, formula_cell):
 
 
 def _parse_k8s_sheet(name: str, matrix: list[list], *, fixed_header=False) -> dict | None:
-    header_index = next((index for index, row in enumerate(matrix)
-                         if not fixed_header or index == 1
-                         if {"服务名称", "集群名称"} <= {normalize_header(value) for value in row}), None)
+    if fixed_header:
+        fields = validation.header_fields("k8s_service", matrix[1], current=True) if len(matrix) > 1 else None
+        header_index = 1 if fields else None
+    else:
+        header_index = next((index for index, row in enumerate(matrix)
+                             if {"服务名称", "集群名称"} <= {normalize_header(value) for value in row}), None)
     if header_index is None:
         return None
     body = matrix[header_index:]
     width = max((index + 1 for row in body for index, value in enumerate(row) if value is not None), default=0)
+    if fixed_header:
+        width = max(width, len(fields))
     headers = body[0][:width]
     rows = []
     for row_number, values in enumerate(matrix[header_index + 1:], header_index + 2):
         values = values[:width]
-        if is_ignorable_k8s_matrix_row(headers, values):
+        if fixed_header:
+            record = validation.map_row(fields, values)
+            if validation.is_ignorable_row("k8s_service", values, record, current=True):
+                continue
+        elif is_ignorable_k8s_matrix_row(headers, values):
             continue
         rows.append({"row_number": row_number, "values": values})
     return {"name": name, "headers": headers, "rows": rows}

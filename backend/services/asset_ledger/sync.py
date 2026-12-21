@@ -59,8 +59,12 @@ def _audit(db, run: ReviewRun):
         db.execute(text("SELECT set_config(:key, :value, true)"), {"key": key, "value": value})
 
 
+def snapshot_only(run: ReviewRun) -> bool:
+    return bool(_json(run.raw_report_json, {}).get("asset_review_version"))
+
+
 def enqueue_sync(db, run: ReviewRun, *, force: bool = False):
-    if db.get_bind().dialect.name != "postgresql":
+    if db.get_bind().dialect.name != "postgresql" or snapshot_only(run):
         return None
     category = stored_review_domain(run.review_domain, run.domain)
     conflict = "status='pending', error_code=NULL, updated_at=now()" if force else "status = CASE WHEN asset.asset_ledger_sync_jobs.status = 'succeeded' THEN 'succeeded' ELSE 'pending' END, error_code = CASE WHEN asset.asset_ledger_sync_jobs.status = 'succeeded' THEN asset.asset_ledger_sync_jobs.error_code ELSE NULL END, updated_at = now()"
@@ -128,6 +132,8 @@ def sync_run(db, run_id: int, *, domain_locked=False):
     run = db.get(ReviewRun, run_id)
     if run is None:
         raise LedgerSyncError("REVIEW_RUN_NOT_FOUND")
+    if snapshot_only(run):
+        raise LedgerSyncError("REVIEW_SNAPSHOT_ONLY")
     if db.get_bind().dialect.name != "postgresql":
         raise LedgerSyncError("POSTGRESQL_REQUIRED")
     category = stored_review_domain(run.review_domain, run.domain)

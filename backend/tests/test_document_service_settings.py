@@ -138,7 +138,7 @@ def test_compose_default_is_an_editable_pair_bound_only_to_the_internal_service(
 
 
 @pytest.fixture
-def sessions():
+def sessions(request):
     admin_url = os.environ.get("POSTGRES_TEST_ADMIN_URL")
     if not admin_url:
         pytest.skip("POSTGRES_TEST_ADMIN_URL 未配置")
@@ -149,7 +149,15 @@ def sessions():
             connection.exec_driver_sql(f'CREATE DATABASE "{database}"')
         engine = create_engine(admin.url.set(database=database), hide_parameters=True)
         try:
-            upgrade_schema(engine)
+            if revision := getattr(request, "param", None):
+                from alembic import command
+                from db.schema import migration_config
+                with engine.begin() as connection:
+                    config = migration_config()
+                    config.attributes["connection"] = connection
+                    command.upgrade(config, revision)
+            else:
+                upgrade_schema(engine)
             yield sessionmaker(engine)
         finally:
             engine.dispose()

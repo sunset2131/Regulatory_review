@@ -27,6 +27,29 @@ ANY_OF = {
     "database_source": ("module_name", "server_name", "database_user"),
 }
 IMAGE_DETAILS = ("image_registry", "deployment_method", "replica_count", "image_version", "online_at")
+REVIEW_REQUIRED = {
+    **REQUIRED,
+    "asset_overview": ("host_name", "inventory_name"),
+    "interface": ("interface_name",),
+    "filesystem_plan": ("host_or_group", "mount_path"),
+    "user_plan": ("host_or_group", "account_name"),
+    "middleware": ("middleware_name", "server_name"),
+    "database_source": ("server_name", "data_source_config_path"),
+    "certificate": ("domain_name", "certificate_type", "deployed_component"),
+}
+REVIEW_IMAGE_DETAILS = (*IMAGE_DETAILS, "purpose", "business_domain", "owner")
+# Only unambiguous, table-scoped aliases. Never infer a field from its position.
+HEADER_ALIASES = {
+    "physical_host": {"主机名称": "host_name", "业务IP": "business_ipv4"},
+    "cloud_host": {"主机名": "host_name", "主机名称": "host_name", "业务IP": "business_ipv4"},
+    "database_server": {"服务器名称": "server_name", "业务IP": "business_ipv4"},
+    "asset_overview": {"主机名/主机组": "host_name", "主机名称": "host_name"},
+    "filesystem_plan": {"主机名": "host_or_group", "挂载点": "mount_path"},
+    "user_plan": {"主机名": "host_or_group", "账号名": "account_name"},
+    "interface": {"接口提供方": "provider", "接口使用方": "consumer", "URL地址": "url_or_address"},
+    "database_source": {"配置文件位置": "data_source_config_path"},
+    "k8s_service": {"分类": "category", "环境状态": "category", "集群名": "cluster_name", "服务名": "service_name"},
+}
 K8S_SHEETS = ("容器资产清单", "容器K8S资产清单")
 K8S_GROUP_TITLES = {"用户中心服务"}
 SEQUENCE_TABLES = {"asset_overview", "interface", "certificate"}
@@ -99,15 +122,18 @@ def _normalized_header(value):
 def header_fields(table_code, headers, *, strict=True, current=False):
     fields = TABLES[table_code]["fields"]
     actual = [_normalized_header(value) for value in headers]
-    while actual and not actual[-1]:
+    expected_size = len(CURRENT_HEADERS[table_code]) if current and table_code == "k8s_service" else 0
+    while len(actual) > expected_size and not actual[-1]:
         actual.pop()
     if table_code == "k8s_service" and actual and actual[0] in {"分类", "环境状态"}:
         actual[0] = ""
     if current:
         expected = {_normalized_header(label): code for label, code in CURRENT_HEADERS[table_code]}
-        if len(set(actual)) != len(actual) or set(actual) != expected.keys():
+        aliases = {_normalized_header(k): v for k, v in HEADER_ALIASES.get(table_code, {}).items()}
+        columns = tuple((name, expected.get(name, aliases.get(name))) for name in actual)
+        if len(columns) != len(expected) or {key for _, key in columns} != set(expected.values()):
             return None
-        return tuple((header, expected[header]) for header in actual)
+        return columns
     variants = HEADER_VARIANTS.get(table_code, (fields,))
     if table_code == "os_host_account":
         variants = (*variants, fields)
@@ -171,9 +197,11 @@ def _finding(code, table_code, sheet, row_number, fields=(), triggers=(), messag
             "message": f"{location} {message}".strip()}
 
 
-def validate_record(table_code, record, *, sheet=None, row_number=None, allowed_domains=None, current=False):
+def validate_record(table_code, record, *, sheet=None, row_number=None, allowed_domains=None, current=False, review=False):
     violations, advisories = [], []
     mandatory = () if table_code == "os_host_account" and not current else REQUIRED.get(table_code, ())
+    if review:
+        mandatory = REVIEW_REQUIRED.get(table_code, ())
     missing = tuple(key for key in mandatory if not is_effective_value(record.get(key)))
     if missing:
         code = "WORKBOOK_REQUIRED_INFO_MISSING" if table_code == "system_profile" else "REQUIRED_FIELD_MISSING"
@@ -187,22 +215,30 @@ def validate_record(table_code, record, *, sheet=None, row_number=None, allowed_
             violations.append(_finding("HOST_IP_INVALID", table_code, sheet, row_number, ("host_ip",),
                                        message="请提供该账号实际关联的主机 IP。"))
     if table_code == "system_profile" and "business_domain" not in missing:
-        domain = parse_business_domain(record.get("business_domain"))
+        domain = (review_domain if review else parse_business_domain)(record.get("business_domain"))
         if domain is None or (allowed_domains is not None and domain not in allowed_domains):
             code = "BUSINESS_DOMAIN_INVALID" if domain is None else "BUSINESS_DOMAIN_MISMATCH"
             message = "所属域须填写 B、M、S 或对应细分类。" if domain is None else f"所属域须与材料域一致（允许：{'、'.join(allowed_domains)}）。"
             violations.append(_finding(code, table_code, sheet, row_number, ("business_domain",), message=message))
     if table_code == "k8s_service" and not is_effective_value(record.get("image_name")):
-        triggers = tuple(key for key in IMAGE_DETAILS if is_effective_value(record.get(key)))
+        triggers = tuple(key for key in (REVIEW_IMAGE_DETAILS if review else IMAGE_DETAILS) if is_effective_value(record.get(key)))
         if triggers:
             violations.append(_finding("CONDITIONAL_REQUIRED_FIELD_MISSING", table_code, sheet, row_number, ("image_name",), triggers))
-    ids = ANY_OF.get(table_code, ())
+    ids = () if review else ANY_OF.get(table_code, ())
     missing_ids = tuple(key for key in ids if not is_effective_value(record.get(key)))
     if missing_ids and missing_ids == ids:
         violations.append(_finding("ANY_OF_FIELD_MISSING", table_code, sheet, row_number, ids))
     elif missing_ids:
         advisories.append(_finding("ANY_OF_RECOMMEND_ALL", table_code, sheet, row_number, missing_ids))
     return violations, advisories
+
+
+def review_domain(value):
+    label = _text(value).upper()
+    if label in {"大数据", "BI"} or re.fullmatch(r"大数据\s*\(\s*BI\s*\)", label):
+        return "B"
+    label = re.sub(r"^([BMS])\s*(?:域|类)", r"\1域", label)
+    return parse_business_domain(label)
 
 
 def summarize(violations):
@@ -227,7 +263,7 @@ def table_section(sheet, table_code):
     return headers, rows
 
 
-def inspect_table(sheet, table_code, *, allowed_domains=None, strict=False, current=False):
+def inspect_table(sheet, table_code, *, allowed_domains=None, strict=False, current=False, review=False):
     headers, rows = table_section(sheet, table_code)
     fields = header_fields(table_code, headers, strict=strict, current=current)
     label = sheet.get("name") or TABLES[table_code]["sheet"]
@@ -243,7 +279,7 @@ def inspect_table(sheet, table_code, *, allowed_domains=None, strict=False, curr
         mapped.append((row, record))
         if any(record) or table_code == "system_profile":
             problems, suggestions = validate_record(table_code, record, sheet=label, row_number=row.get("row_number"),
-                                                     allowed_domains=allowed_domains, current=current)
+                                                     allowed_domains=allowed_domains, current=current, review=review)
             violations.extend(problems)
             advisories.extend(suggestions)
             if current and table_code == "os_host_account" and not problems:

@@ -418,6 +418,42 @@ class SQLiteReplacementTests(ReplacementCases, unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("POSTGRES_TEST_ADMIN_URL"), "POSTGRES_TEST_ADMIN_URL 未配置")
 class PostgreSQLReplacementTests(ReplacementCases, unittest.TestCase):
+    def test_snapshot_switch_requires_both_workbooks_and_never_builds_ledger(self):
+        from services.asset_ledger.review_assets import RULES_VERSION
+        from services.asset_ledger.sync import enqueue_sync
+        from services.material_workbooks import TEMPLATE_VERSION
+        from test_asset_review_alignment import inventory, workbook
+        from services.workbook_extraction_service import parse_workbook, TEMPLATES
+        from pipeline.workbook_review import review_current_workbooks
+
+        system_id, old = self.create_system()
+        parsed = {
+            kind: parse_workbook(workbook(rows), kind, TEMPLATES["B"][kind], new_review=True)
+            for kind, rows in (("assets", inventory()), ("interfaces", {"interface": [{"interface_name": "服务"}]}))
+        }
+        report = full_report("B", True)
+        report.update(asset_review_version=RULES_VERSION, template_version=TEMPLATE_VERSION)
+        for item in report["check_results"]:
+            kind = {"资产配置管理": "assets", "统一服务台": "interfaces"}.get(item["item_name"])
+            if kind:
+                item["workbook_validation"] = review_current_workbooks((kind,), parsed, ("B",))
+        failed = self.execute(self.create_task(system_id), pipeline=lambda *a, **kw: report,
+                              extraction={"assets": parsed["assets"]})
+        self.assertEqual(failed.error_code, "TARGET_ASSET_VALIDATION_FAILED")
+        with self.Session() as db:
+            self.assertIsNotNone(db.get(ReviewRun, old["M"]))
+        task = self.execute(self.create_task(system_id), pipeline=lambda *a, **kw: report, extraction=parsed)
+        self.assertEqual(task.status, "succeeded", task.error_message)
+        with self.Session() as db:
+            run = db.get(ReviewRun, task.review_run_id)
+            self.assertIsNone(enqueue_sync(db, run, force=True))
+            with self.assertRaisesRegex(LedgerSyncError, "REVIEW_SNAPSHOT_ONLY"):
+                sync_run(db, run.id)
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM asset.asset_ledger_sync_jobs WHERE run_id=:id"),
+                                       {"id": run.id}), 0)
+            self.assertEqual(len(db.scalars(select(WorkbookExtraction).where(WorkbookExtraction.review_run_id == run.id,
+                                                                            WorkbookExtraction.status == "ready")).all()), 2)
+
     def test_invalid_target_workbook_preserves_source_domain_and_ledger(self):
         from services.asset_ledger.registry import UPDATED_TEMPLATE_HEADERS
         from services.workbook_extraction_service import TEMPLATES

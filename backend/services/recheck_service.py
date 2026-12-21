@@ -176,6 +176,8 @@ def merge_recheck_report(
     merged_report["raw_review_scope"] = raw_report.get("review_scope")
     if raw_report.get("template_version"):
         merged_report["template_version"] = raw_report["template_version"]
+    if raw_report.get("asset_review_version"):
+        merged_report["asset_review_version"] = raw_report["asset_review_version"]
     if raw_report.get("missing_target_items"):
         merged_report["missing_target_items"] = raw_report.get("missing_target_items")
     return merged_report

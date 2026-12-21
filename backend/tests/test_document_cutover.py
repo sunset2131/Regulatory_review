@@ -26,7 +26,7 @@ def _transition(connection, down=False):
     if down:
         command.downgrade(config, "20261212_01")
     else:
-        command.upgrade(config, "head")
+        command.upgrade(config, "20261212_02")
 
 
 def test_new_catalog():
@@ -35,6 +35,8 @@ def test_new_catalog():
     assert FIELDS[ENCODING].group == "review"
 
 
+# Start at the reversible boundary. The later search retirement explicitly forbids downgrade.
+@pytest.mark.parametrize("sessions", ["20261212_01"], indirect=True)
 @pytest.mark.parametrize("existing", [None, {}, {ENCODING: "big5"}])
 def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_path, existing):
     application, client = app
@@ -43,7 +45,6 @@ def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_pa
     credential = store.encrypt_value(DOCUMENT_CREDENTIAL, json.dumps({"url": service, "token": "web-test-token"}), KEY)
     old = {URL_FIELD: service, ENCODING: "gb18030", **dict.fromkeys(RETIRED, "retired")}
     with engine.begin() as connection:
-        _transition(connection, down=True)
         connection.execute(groups.insert().values(key="document_tools", version=3, values_json=old,
                                                   secrets_json={TOKEN_FIELD: credential}))
         if existing is not None:
@@ -54,8 +55,8 @@ def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_pa
             _transition(connection)
             transaction.rollback()
         assert connection.scalar(select(groups.c.values_json).where(groups.c.key == "document_tools")) == old
-    upgrade_schema(engine)
-    upgrade_schema(engine)
+    with engine.begin() as connection:
+        _transition(connection)
     with sessions() as db:
         rows = store.load_groups(db)
     assert rows["document_tools"]["version"] == 4
@@ -90,3 +91,5 @@ def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_pa
         _transition(connection, down=True)
         assert ENCODING not in connection.scalar(select(groups.c.values_json).where(groups.c.key == "document_tools"))
         _transition(connection)
+    upgrade_schema(engine)
+    upgrade_schema(engine)

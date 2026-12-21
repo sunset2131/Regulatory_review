@@ -283,15 +283,19 @@ def material_parse_warning(block: dict) -> dict:
 
 
 @settings_scope()
-def build_material_index(root_dir: str, classify_ai: bool = False, initial_directories: list[str] | None = None) -> MaterialIndex:
+def build_material_index(root_dir: str, classify_ai: bool = False, initial_directories: list[str] | None = None,
+                         *, excluded_directories=()) -> MaterialIndex:
     if not os.path.isdir(root_dir):
         raise ValueError("material directory does not exist")
     pending = []
-    if initial_directories is None:
+    if initial_directories is None and not excluded_directories:
         docs, blocks = parse_material_directory(root_dir)
     else:
-        selected = [Path(directory).resolve() for directory in initial_directories]
-        paths = [path for path in Path(root_dir).rglob("*") if path.is_file() and path.suffix.lower() in SUPPORTED_EXTS and not path.name.startswith("~$")]
+        selected = [Path(directory).resolve() for directory in (initial_directories if initial_directories is not None else [root_dir])]
+        excluded = [Path(directory).resolve() for directory in excluded_directories]
+        paths = [path for path in Path(root_dir).rglob("*")
+                 if path.is_file() and path.suffix.lower() in SUPPORTED_EXTS and not path.name.startswith("~$")
+                 and not any(path.resolve().is_relative_to(directory) for directory in excluded)]
         initial = [path for path in paths if any(path.resolve().is_relative_to(directory) for directory in selected)]
         pending = [path for path in paths if path not in initial]
         docs, blocks = parse_material_directory(root_dir, initial)

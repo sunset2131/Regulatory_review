@@ -10,7 +10,7 @@ from sqlalchemy import select, text
 from db.models import ReviewRun
 from db.schema import require_current_schema
 from db.session import SessionLocal, engine
-from services.asset_ledger.sync import enqueue_sync
+from services.asset_ledger.sync import enqueue_sync, snapshot_only
 from services.domain_catalog import stored_review_domain
 
 
@@ -31,6 +31,7 @@ def main():
         if args.run_id:
             query = query.where(ReviewRun.id == args.run_id)
         runs = [run for run in db.scalars(query) if args.domain == "all" or stored_review_domain(run.review_domain, run.domain) == args.domain]
+        runs = [run for run in runs if not snapshot_only(run)]
         existing = set(db.scalars(text("SELECT run_id FROM asset.asset_ledger_sync_jobs")))
         print(f"匹配审核轮次：{len(runs)}；已有任务：{len(existing)}；模式：{'创建任务' if args.apply else '只读预检'}")
         for run in runs:

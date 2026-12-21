@@ -37,7 +37,7 @@
           </div>
         </div>
 
-        <div class="flex w-full shrink-0 cursor-default items-center justify-end gap-1.5 sm:w-auto sm:gap-2" @click.stop>
+        <div class="flex w-full shrink-0 cursor-default flex-wrap items-center justify-end gap-1.5 sm:w-auto sm:gap-2" @click.stop>
           <button
             v-if="fieldEntries.length"
             type="button"
@@ -57,11 +57,13 @@
           </button>
           <button
             type="button"
-            class="btn btn-soft h-8 w-8 p-0"
+            class="btn btn-soft h-8"
+            :class="workbookGroups.length ? 'px-2.5 text-xs' : 'w-8 p-0'"
             :aria-expanded="expanded"
-            :aria-label="expanded ? '收起详情' : '展开详情'"
+            :aria-label="(expanded ? '收起' : '展开') + (workbookGroups.length ? '工作簿明细' : '详情')"
             @click="expanded = !expanded"
           >
+            <span v-if="workbookGroups.length">工作簿明细</span>
             <ChevronDown :size="16" class="transition-transform" :class="expanded && 'rotate-180'" />
           </button>
         </div>
@@ -69,6 +71,11 @@
     </div>
 
     <div v-if="expanded" class="grid grid-cols-1 gap-5 border-t border-[color:var(--color-hair)] bg-[#fafbfc] px-3.5 py-4 sm:px-5 lg:grid-cols-2">
+      <WorkbookReview
+        v-if="workbookGroups.length || item.workbook_validation?.rules_version"
+        :groups="workbookGroups"
+        :version="item.workbook_validation.rules_version"
+      />
       <div class="space-y-4">
         <div>
           <h4 class="text-xs font-semibold text-[color:var(--color-muted)]">扣分原因</h4>
@@ -87,7 +94,7 @@
               <span class="min-w-0 break-words">{{ s }}</span>
             </li>
           </ol>
-          <p v-else class="mt-2 text-sm text-[color:var(--color-muted)]">无整改建议。</p>
+          <p v-else class="mt-2 text-sm text-[color:var(--color-muted)]">{{ workbookGroups.length ? '请参阅上方工作簿核对明细。' : '无整改建议。' }}</p>
         </div>
       </div>
 
@@ -152,7 +159,9 @@
 import { computed, ref, watch } from 'vue'
 import { ChevronDown, FileSearch, ListTree } from 'lucide-vue-next'
 import StatusBadge from '../ui/StatusBadge.vue'
+import WorkbookReview from './WorkbookReview.vue'
 import { dimensionText } from '../../lib/format'
+import { workbookReviewGroups } from '../../lib/workbookReview'
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -176,6 +185,7 @@ function openFromBody(event) {
 }
 
 const expanded = ref(false)
+const workbookGroups = computed(() => workbookReviewGroups(props.item.workbook_validation))
 watch(
   () => props.expandCommand?.token,
   (token) => {
@@ -237,7 +247,11 @@ const scorePill = computed(() => {
 })
 
 const deductions = computed(() => props.item.deductions || [])
-const suggestions = computed(() => props.item.suggestions || [])
+const suggestions = computed(() => {
+  const review = props.item.workbook_validation
+  const displayed = new Set([...(review?.violations || []), ...(review?.advisories || [])].map(entry => entry.message))
+  return (props.item.suggestions || []).filter(text => !displayed.has(text))
+})
 const missingFields = computed(() => props.item.missing_fields || [])
 const fieldEntries = computed(() => {
   const fields = props.item.fields || {}

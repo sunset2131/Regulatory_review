@@ -66,11 +66,11 @@ class CurrentMaterialWorkbookTests(unittest.TestCase):
     def test_os_new_rows_one_host_sheet_and_optional_database_source(self):
         sheets = [
             sheet("system_profile", "系统信息", [{"system_name": "实际测试系统", "business_domain": "S域"}]),
-            sheet("physical_host", "物理主机清单", [{"host_name": "host-01"}]),
+            sheet("physical_host", "物理主机清单", [{"host_name": "host-01", "business_ipv4": "10.1.1.1"}]),
             sheet("cloud_host", "云主机清单", []),
-            sheet("asset_overview", "设备清单总览", [{"sequence_no": 1}]),
-            sheet("filesystem_plan", "文件系统规划", [{"mount_path": "/data"}]),
-            sheet("user_plan", "用户规划", [{"account_name": "operator"}]),
+            sheet("asset_overview", "设备清单总览", [{"host_name": "host-01", "inventory_name": "物理主机清单"}]),
+            sheet("filesystem_plan", "文件系统规划", [{"host_or_group": "host-01", "mount_path": "/data"}]),
+            sheet("user_plan", "用户规划", [{"host_or_group": "host-01", "account_name": "operator"}]),
         ]
         sheets[0]["rows"].append({"row_number": 4, "values": [label for label, _ in CURRENT_HEADERS["system_operations"]]})
         workbooks = {"devices": {"status": "ready", "comparison": sheets}}

@@ -33,6 +33,9 @@ from .doc_parser import material_parse_error_hint, parse_material_directory
 from .ai_extractor import extract_fields
 from .rule_prescreener import prescreen
 from .ai_decision import make_decision
+from .asset_evidence import ASSET_ITEMS, asset_decision, cross_check, prepare_assets
+from services.asset_ledger import validation
+from services.asset_ledger.review_assets import RULES_VERSION
 from .report_builder import build_report, analyze_coverage
 from .material_index import MaterialIndex, build_material_index, material_parse_warning
 from .workbook_review import current_review_rule, inferred_domain, review_workbooks, workbook_kinds
@@ -198,7 +201,7 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
 
 @settings_scope()
 @_owned_workspace
-def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_domain: str | None = None, *, legacy_bm=False, parsed_workbooks=None) -> dict:
+def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_domain: str | None = None, *, legacy_bm=False, parsed_workbooks=None, inherited_hosts=None) -> dict:
     """
     执行审核管道。
 
@@ -236,6 +239,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
     rule_snapshot = capture_rule_snapshot(rules, review_domain)
     synonyms = load_synonyms()
     items = match_check_items(domain, check_dirs, rules)
+    asset_dirs = [item["dir"]["path"] for item in items if item["rule"]["name"] in ASSET_ITEMS and item["dir"].get("path")]
     logger.info(f"匹配到 {len(items)} 个检查项")
 
     review_scope = "full" if target_item_names is None else "partial"
@@ -259,9 +263,13 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
         parsed_workbooks.update({kind: value for kind, value in workbooks.items()
                                  if target_item_names is None or kind in selected_kinds})
 
-    initial_directories = [item["dir"]["path"] for item in items if item["dir"].get("path")] if target_item_names is not None else None
+    prepare_assets(items, domain, workbooks, allowed_domains, inherited_hosts)
+    initial_directories = [item["dir"]["path"] for item in items if item["dir"].get("path") and "asset_result" not in item]
     try:
-        material_index = build_material_index(extract_dir, classify_ai=setting("MATERIAL_CLASSIFICATION_ENABLED", MATERIAL_CLASSIFICATION_ENABLED), initial_directories=initial_directories)
+        material_index = build_material_index(
+            extract_dir, classify_ai=setting("MATERIAL_CLASSIFICATION_ENABLED", MATERIAL_CLASSIFICATION_ENABLED),
+            initial_directories=initial_directories, excluded_directories=asset_dirs,
+        ) if initial_directories else None
     except DocumentServiceError:
         raise
     except Exception:
@@ -296,6 +304,8 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
         }
 
     report["template_version"] = TEMPLATE_VERSION
+    report["asset_review_version"] = RULES_VERSION
+    rule_snapshot["asset_review_version"] = RULES_VERSION
     rule_snapshot["template_version"] = TEMPLATE_VERSION
     for decision in report.get("check_results", ()):
         decision["template_version"] = TEMPLATE_VERSION
@@ -392,6 +402,11 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
             "fields": {},
         }, docs, coverage_docs
 
+    if "asset_result" in item:
+        decision = asset_decision(item["asset_result"])
+        decision["item_name"] = rule["name"]
+        return decision, [], _collect_coverage_docs(check_dir["path"])
+
     try:
         try:
             if material_index:
@@ -432,6 +447,12 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
                  "blocking": True, "certainty": "confirmed", "verified_by": "program"}
                 for problem in workbook_result["violations"]]
         decision = make_decision(rule, extracted, missing, evidence, **kwargs)
+        accounts = []
+        if item.get("host_evidence") and rule["name"] == "后台账号" and workbook_result and workbook_result["status"] == "passed":
+            sheet = validation.find_sheet(item["workbooks"]["accounts"].get("sheets", []), "os_host_account")
+            if sheet:
+                accounts = [str(row["host_ip"]) for _, row in validation.inspect_table(sheet, "os_host_account", current=True)["rows"]]
+        cross_check(decision, item.get("host_evidence"), accounts)
         if workbook_result:
             decision["workbook_validation"] = workbook_result
             if "系统等级" in extracted and isinstance(decision.get("fields"), dict):

@@ -215,6 +215,8 @@ def sync(system_id: int, review_domain: str):
         if run is None:
             _error(404, "REVIEW_RUN_NOT_FOUND", "未找到该系统和材料域的审核轮次。")
         result = enqueue_sync(db, db.get(ReviewRun, run.id), force=True)
+        if result is None:
+            _error(409, "REVIEW_SNAPSHOT_ONLY", "该轮次仅保留审核快照，请从信息提取页核对来源工作簿。")
         db.commit()
         return {"run_id": run.id, **result}
 

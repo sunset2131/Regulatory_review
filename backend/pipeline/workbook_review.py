@@ -1,5 +1,8 @@
 """Apply the ledger's row rules to workbooks selected for review."""
+from openpyxl.utils import get_column_letter
+
 from services.asset_ledger import validation
+from services.asset_ledger.review_assets import RULES_VERSION, admitted_rows, finding, import_headers, validate_assets
 from services.asset_ledger.registry import CURRENT_HEADERS, NEW_OS_TABLES, TABLES, WORKBOOK_TABLES
 from services.material_workbooks import TEMPLATE_VERSION
 from services.topology_image import TOPOLOGY_SHEET
@@ -10,9 +13,9 @@ def profile_sheet(workbook):
 
 
 def inferred_domain(workbook):
-    profile = validation.inspect_table(profile_sheet(workbook), "system_profile")
+    profile = validation.inspect_table(profile_sheet(workbook), "system_profile", current=True, review=True)
     if profile["rows"] and not profile["violations"]:
-        return validation.parse_business_domain(profile["rows"][0][1].get("business_domain"))
+        return validation.review_domain(profile["rows"][0][1].get("business_domain"))
     return None
 
 
@@ -41,7 +44,6 @@ CURRENT_ORDINARY = {
     "system_profile": ("usage_status", "environment"),
     "system_operations": ("department_owner", "vendor_contact", "handover_status"),
     "certificate": ("certificate_file_path", "expiry_date"),
-    "database_source": ("data_source_config_path",),
     "k8s_service": ("enabled_status", "purpose"),
 }
 
@@ -68,8 +70,9 @@ def current_review_rule(rule, kinds):
     return filtered
 
 
-def review_current_workbooks(kinds, workbooks, allowed_domains):
+def review_current_workbooks(kinds, workbooks, allowed_domains, *, verified_tables=None):
     issues, advisories, requirements, ordinary = [], [], set(), {}
+    tables, locations, findings = {}, {}, []
 
     def add_issue(code, table, sheet, source, message, required):
         issues.append({"code": code, "table_code": table, "sheet": sheet, "row_number": None,
@@ -99,13 +102,24 @@ def review_current_workbooks(kinds, workbooks, allowed_domains):
                     requirements.add(code)
                     add_issue("SHEET_MISSING", code, name, source, f"缺少必需工作表《{name}》。", code)
                 continue
-            checked = validation.inspect_table(sheet, code, allowed_domains=allowed_domains, current=True)
+            checked = validation.inspect_table(sheet, code, allowed_domains=allowed_domains, current=True, review=True)
             if code in mandatory or checked["rows"] or checked["schema_mismatch"]:
                 requirements.add(code)
             if checked["schema_mismatch"]:
                 add_issue("HEADER_MISMATCH", code, name, source, f"《{name}》表头与新版模板不一致。", code)
                 host_has_issue |= code in {"physical_host", "cloud_host"}
                 continue
+            headers, _ = validation.table_section(sheet, code)
+            columns = validation.header_fields(code, headers, current=True)
+            locations[code] = (source, name, {key: get_column_letter(i) for i, (_, key) in enumerate(columns, 1)})
+            tables[code] = list(admitted_rows(code, checked, findings))
+            if checked["rows"]:
+                findings.extend(import_headers(code, name, headers, columns))
+            if code == "system_profile":
+                for row in sheet.get("rows", ()):
+                    if row["row_number"] == 3 and any(map(validation.is_effective_value, row["values"])):
+                        findings.append(finding(code, 3, "MULTIPLE_PROFILES", "system_name",
+                                                "系统信息只允许第 2 行填写一条主档，请移除多余记录。", 2))
             if code in mandatory and not checked["rows"] and not checked["violations"]:
                 add_issue("NO_EFFECTIVE_ROWS", code, name, source, f"《{name}》未提供有效记录。", code)
             bad_rows = {entry["row_number"] for entry in checked["violations"]}
@@ -114,26 +128,23 @@ def review_current_workbooks(kinds, workbooks, allowed_domains):
                 host_has_issue |= bool(bad_rows)
             for entry in checked["violations"]:
                 keys = entry["missing_field_codes"]
-                if entry["rule_type"] in {"any_of", "unique"}:
+                if entry["rule_type"] == "unique":
                     identifiers = [f"{code}:{entry['rule_type']}"]
                 else:
                     identifiers = [f"{code}:{key}" for key in keys]
                 requirements.update(identifiers or [code])
                 issues.append({**entry, "source_file": source, "requirement_ids": identifiers or [code]})
             if checked["rows"] or code == "system_profile":
-                requirements.update(f"{code}:{key}" for key in validation.REQUIRED.get(code, ()))
+                requirements.update(f"{code}:{key}" for key in validation.REVIEW_REQUIRED.get(code, ()))
                 if code == "os_host_account":
                     requirements.add(f"{code}:unique")
-                if code in validation.ANY_OF:
-                    requirements.add(f"{code}:any_of")
-                if code == "k8s_service" and any(any(validation.is_effective_value(values.get(key)) for key in validation.IMAGE_DETAILS) for _, values in checked["rows"]):
+                if code == "k8s_service" and any(any(validation.is_effective_value(values.get(key)) for key in validation.REVIEW_IMAGE_DETAILS) for _, values in checked["rows"]):
                     requirements.add(f"{code}:image_name")
             advisories.extend({**entry, "source_file": source} for entry in checked["advisories"])
             labels = {key: label for label, key in CURRENT_HEADERS[code]}
             for key in CURRENT_ORDINARY.get(code, ()):
-                missing_rows = [row["row_number"] for row, fields in checked["rows"]
-                                if row["row_number"] not in bad_rows
-                                and not validation.is_effective_value(fields.get(key))
+                missing_rows = [number for number, fields in tables[code]
+                                if not validation.is_effective_value(fields.get(key))
                                 and not validation.is_explicitly_not_applicable(fields.get(key))]
                 if missing_rows:
                     ordinary[f"{name}·{labels[key]}"] = {"source_file": source, "sheet": name, "rows": missing_rows[:50], "total": len(missing_rows)}
@@ -148,11 +159,38 @@ def review_current_workbooks(kinds, workbooks, allowed_domains):
             if not topology.get("images") and not any(sheet.get("name") == TOPOLOGY_SHEET and sheet.get("images") for sheet in workbook.get("sheets", ())):
                 add_issue("TOPOLOGY_REQUIRED", "assets", TOPOLOGY_SHEET, source, "请嵌入本系统实际拓扑图；模板示例图不计。", "topology")
             embedded = validation.find_sheet(sheets, "k8s_service")
-            if embedded and validation.inspect_table(embedded, "k8s_service")["rows"]:
+            if embedded and embedded.get("rows"):
                 requirements.add("k8s_source")
                 add_issue("K8S_SOURCE_INVALID", "k8s_service", embedded["name"], source, "请将容器记录填写在独立容器资产清单，不要在资产表内登记。", "k8s_source")
+    findings.extend(validate_assets(tables))
+    for entry in findings:
+        code, number = entry["table_code"], entry["row_number"]
+        source, name, _ = locations[code]
+        entry.update(sheet=name, source_file=source, missing_field_codes=[entry["field"]],
+                     message=f"《{name}》第 {number} 行 {entry['message']}")
+        if entry["severity"] == "P0":
+            rule_key = f"{code}:{entry['code']}"
+            requirements.add(rule_key)
+            entry["requirement_ids"] = [rule_key]
+            issues.append(entry)
+        else:
+            advisories.append(entry)
+    for entry in issues + advisories:
+        entry.setdefault("severity", "P0")
+        code = entry["table_code"]
+        keys = entry.get("missing_field_codes", ())
+        if keys and code in locations:
+            labels = {key: label or "分类" for label, key in CURRENT_HEADERS[code]}
+            entry["missing_fields"] = [labels[key] for key in keys]
+            entry["cell"] = f"{locations[code][2][keys[0]]}{entry['row_number']}"
+    if verified_tables is not None and not issues:
+        verified_tables.update(tables)
+    advisories.sort(key=lambda entry: entry["severity"])
     failed = {key for issue in issues for key in issue["requirement_ids"]}
-    return {"template_version": TEMPLATE_VERSION, "status": "failed" if issues else "passed", **validation.summarize(issues),
+    return {"template_version": TEMPLATE_VERSION, "rules_version": RULES_VERSION,
+            "status": "failed" if issues else "passed", **validation.summarize(issues),
+            "violations_total": len(issues), "advisories_total": len(advisories),
+            "risk_total": sum(entry["severity"] == "P2" for entry in advisories),
             "advisories": advisories[:50], "required_total": len(requirements), "required_failed": len(failed),
             "ordinary_missing": ordinary}
 

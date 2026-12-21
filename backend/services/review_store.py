@@ -781,7 +781,7 @@ def item_to_dict(item: ReviewItem) -> dict:
         "optional_missing_fields": _list_or_empty(raw_item.get("optional_missing_fields")),
         "semantic_findings": _list_or_empty(raw_item.get("semantic_findings")),
         "critical_semantic_findings": _list_or_empty(raw_item.get("critical_semantic_findings")),
-        **{key: raw_item[key] for key in ("inherited_from_run_no", "template_version", "workbook_validation",
+        **{key: raw_item[key] for key in ("inherited_from_run_no", "template_version", "workbook_validation", "asset_cross_check", "scored_by",
                                          "score_detail", "score_before_required_cap", "required_cap_adjustment") if key in raw_item},
         "suggestions": _loads_json(item.suggestions_json) or [],
         "deductions": _loads_json(item.deductions_json) or [],

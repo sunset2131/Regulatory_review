@@ -374,6 +374,20 @@ export function downloadSystemExtractionsXlsx(systemId, params = {}) {
   }))
 }
 
+export function downloadSourceWorkbook(systemId, runId, kind, signal) {
+  return api.get(`/systems/${systemId}/runs/${runId}/extractions/source/${kind}.xlsx`, {
+    responseType: 'blob',
+    timeout: 300000,
+    signal,
+  }).then((response) => ({
+    blob: response.data,
+    filename: parseDownloadFilename(
+      response.headers?.['content-disposition'],
+      `system-${systemId}-run-${runId}-${kind}.xlsx`,
+    ),
+  }))
+}
+
 export function retryAssetSummary(systemId, runId) {
   return api.post(`/systems/${systemId}/runs/${runId}/extractions/assets-summary/retry`).then((response) => response.data)
 }

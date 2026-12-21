@@ -196,6 +196,18 @@
               {{ downloadingXlsx ? '导出中…' : '下载提取表' }}
             </button>
 
+            <button
+              v-if="sources.length"
+              type="button"
+              class="btn h-8 px-3 text-xs text-slate-700"
+              :aria-expanded="sourcesOpen"
+              @click="sourcesOpen = !sourcesOpen"
+            >
+              <FileSpreadsheet :size="13" />
+              下载源工作簿
+              <ChevronDown :size="14" :class="sourcesOpen && 'rotate-180'" />
+            </button>
+
             <!-- 工作簿分类过滤 -->
             <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
               <button
@@ -222,6 +234,37 @@
             </div>
           </div>
         </template>
+
+        <section v-if="sourcesOpen && sources.length" class="space-y-2 bg-[color:var(--color-canvas)] px-4 py-3 sm:px-5">
+          <h3 class="text-sm font-semibold text-[color:var(--color-ink)]">选择源工作簿</h3>
+          <p class="text-xs leading-5 text-[color:var(--color-ink-soft)]">
+            下载审核时提交的原文件。可在本地补充后重新提交，已有审核快照保持不变。
+          </p>
+          <ul class="divide-hair rounded-[var(--radius-ctl)] border border-[color:var(--color-hair)] bg-[color:var(--color-card)]">
+            <li v-for="source in sources" :key="source.key" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+              <div class="min-w-0 flex-1 space-y-1 text-xs">
+                <p class="font-semibold text-[color:var(--color-ink)]">
+                  {{ WORKBOOK_LABELS[source.kind] }} · {{ sourceRoundText(source) }}
+                </p>
+                <p class="break-all text-[color:var(--color-ink-soft)]">
+                  <span v-if="source.inherited" class="mr-1 font-medium">沿用{{ roundText(source.sourceRunId) || '历史材料' }}</span>
+                  {{ source.filename }}
+                </p>
+              </div>
+              <button
+                type="button"
+                class="btn btn-soft h-9 px-3 text-xs"
+                :disabled="Boolean(downloadingSource)"
+                :aria-label="`下载 ${sourceRoundText(source)} ${source.filename}`"
+                @click="downloadSource(source)"
+              >
+                <Download :size="13" />
+                {{ downloadingSource === source.key ? '下载中…' : '下载' }}
+              </button>
+            </li>
+          </ul>
+          <p v-if="sourceError" role="alert" class="text-xs text-rose-700">{{ sourceError }}</p>
+        </section>
 
         <!-- 下载失败提示：错误正文是 JSON blob，需单独解析 -->
         <p v-if="downloadError" class="border-t border-slate-100 bg-rose-50/80 px-5 py-2 text-xs text-rose-700">
@@ -701,15 +744,16 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertCircle, Download, FileSpreadsheet, History, Maximize2, Minimize2, RotateCw, Search, Sparkles } from 'lucide-vue-next'
+import { AlertCircle, ChevronDown, Download, FileSpreadsheet, History, Maximize2, Minimize2, RotateCw, Search, Sparkles } from 'lucide-vue-next'
 // 只按需引入表格与列，避免整包注册（vxe-grid/toolbar 等）把首屏体积翻倍。
 import VxeTable from 'vxe-table/es/table/index.js'
 import VxeColumn from 'vxe-table/es/column/index.js'
 import AppCard from '../ui/AppCard.vue'
 import LedgerHistoryDrawer from '../assets/LedgerHistoryDrawer.vue'
 import TopologySheet from './TopologySheet.vue'
-import { downloadSystemExtractionsXlsx, fetchAssetSummary, fetchExtractionMetadata, fetchExtractionRows, retryAssetSummary, scopeParams } from '../../api'
+import { downloadSourceWorkbook, downloadSystemExtractionsXlsx, fetchAssetSummary, fetchExtractionMetadata, fetchExtractionRows, retryAssetSummary, scopeParams } from '../../api'
 import { readBlobError, readError, reviewDomainLabel, reviewDomainOf, saveBlob } from '../../lib/format'
+import { workbookSources } from '../../lib/workbookSources'
 // 语言包与完整 CSS 由共享模块安装。
 import '../../lib/vxe'
 
@@ -767,6 +811,10 @@ function hideSourceTip() {
 }
 const downloadingXlsx = ref(false)
 const downloadError = ref('')
+const sources = computed(() => workbookSources(extractions.value))
+const sourcesOpen = ref(false)
+const downloadingSource = ref('')
+const sourceError = ref('')
 const ledgerOpen = ref(false)
 const tableExpanded = ref(false)
 const selectedCategory = ref('all') // 'all' 或 WORKBOOK_LABELS 中的工作簿类型
@@ -1391,6 +1439,9 @@ function toggleHeaderView() {
 
 async function loadData(resetPoll = true, selectedSheetKey = null) {
   dataController?.abort()
+  sourcesOpen.value = false
+  downloadingSource.value = ''
+  sourceError.value = ''
   rowsController?.abort()
   pageRows.value = []
   clearTimeout(pollTimer)
@@ -1482,6 +1533,28 @@ function schedulePoll() {
     pollTimer = setTimeout(() => {
       pollSummary()
     }, PROBE_INTERVAL_MS)
+  }
+}
+
+function sourceRoundText(source) {
+  const round = currentRunNo.value ? `第 ${currentRunNo.value} 轮` : ''
+  return roundText(source.runId) || `${reviewDomainLabel(source.domain)}${round}`
+}
+
+async function downloadSource(source) {
+  const signal = dataController?.signal
+  if (!props.systemId || !signal || signal.aborted || downloadingSource.value) return
+  downloadingSource.value = source.key
+  sourceError.value = ''
+  try {
+    const { blob, filename } = await downloadSourceWorkbook(props.systemId, source.runId, source.kind, signal)
+    if (!signal.aborted) saveBlob(blob, filename)
+  } catch (err) {
+    if (signal.aborted) return
+    const message = await readBlobError(err, '源工作簿下载失败。')
+    if (!signal.aborted) sourceError.value = message
+  } finally {
+    if (!signal.aborted) downloadingSource.value = ''
   }
 }
 
