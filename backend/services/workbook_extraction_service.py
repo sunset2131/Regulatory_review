@@ -480,6 +480,9 @@ def parse_workbook(content: bytes, kind: str, source_file: str, *, new_review=Fa
         result = {"status": "ready", "source_file": source_file, "sheets": sheets, "comparison": comparison, "summary_input": summary_input, "summary_input_truncated": truncated}
         if new_review:
             result["template_version"] = TEMPLATE_VERSION
+            if kind != "accounts":
+                result["source_sha256"] = hashlib.sha256(content).hexdigest()
+                result["snapshot_sha256"] = hashlib.sha256(_json(comparison).encode()).hexdigest()
         return result
     finally:
         formulas.close()

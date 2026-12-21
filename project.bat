@@ -85,12 +85,35 @@ $script:ServiceWindowStyle = 'Hidden'
 $script:BackendPort = '8005'
 $script:FrontendPort = '8000'
 $script:LogDirPath = Join-Path $script:ProjectRoot 'outputs\logs'
+$script:ExplicitEnvFile = $env:PLATFORM_ENV_FILE
+
+# 本地多分支开发可使用 .env.main / .env.GOC。显式部署配置优先，发布包仍使用 .env。
+function Select-ProjectEnvFile {
+    if ($script:ExplicitEnvFile) { return $script:ExplicitEnvFile }
+    $gitDir = Join-Path $script:ProjectRoot '.git'
+    if (Test-Path -LiteralPath $gitDir -PathType Leaf) {
+        $link = [IO.File]::ReadAllText($gitDir).Trim()
+        if ($link -match '^gitdir: (.+)$') {
+            $gitDir = [IO.Path]::Combine($script:ProjectRoot, $Matches[1])
+        }
+    }
+    $head = Join-Path $gitDir 'HEAD'
+    if (Test-Path -LiteralPath $head -PathType Leaf) {
+        $ref = [IO.File]::ReadAllText($head).Trim()
+        if ($ref -cmatch '^ref: refs/heads/(main|GOC)$') {
+            $candidate = Join-Path $script:ProjectRoot ('.env.' + $Matches[1])
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
+    }
+    return (Join-Path $script:ProjectRoot '.env')
+}
 
 function Load-Config {
     $script:BackendPort = '8005'
     $script:FrontendPort = '8000'
     $logRaw = 'outputs\logs'
-    $envFile = Join-Path $script:ProjectRoot '.env'
+    $envFile = Select-ProjectEnvFile
+    $env:PLATFORM_ENV_FILE = $envFile
     if (Test-Path $envFile) {
         foreach ($rawLine in [IO.File]::ReadAllLines($envFile, [Text.Encoding]::UTF8)) {
             $line = $rawLine.Trim()
@@ -228,6 +251,8 @@ function Show-Status {
 }
 
 function Invoke-CheckAll {
+    Load-Config
+    Write-Host "[预检] 使用配置文件 $env:PLATFORM_ENV_FILE"
     $waitScript = Join-Path $script:ProjectRoot 'wait-service.ps1'
     if (-not (Test-Path $waitScript)) {
         Write-Host '[错误] 缺少启动检测脚本 wait-service.ps1，请检查发布目录完整性。' -ForegroundColor Red
@@ -257,7 +282,7 @@ function Invoke-CheckAll {
         Pop-Location
     }
     if ($code -ne 0) {
-        Write-Host '[错误] 后端预检未通过，请检查上方报错信息（常见原因：数据库未启动/未升级，可尝试选项 11）。' -ForegroundColor Red
+        Write-Host '[错误] 后端预检未通过。请先核对分支、配置文件和数据库版本，确认需要升级后再使用选项 11。' -ForegroundColor Red
         return 1
     }
     Write-Host '[预检] 全部检查项通过。' -ForegroundColor Green
@@ -611,6 +636,8 @@ function Invoke-RebuildAndStart {
 
 function Invoke-UpgradeDb {
     param([bool]$Interactive = $false)
+    Load-Config
+    Write-Host "[数据库] 使用配置文件 $env:PLATFORM_ENV_FILE"
     $st = Get-ProcessState
     if ($st.BackendRunning) {
         Write-Host '[错误] 检测到后端服务正在运行，升级数据库结构前请先停止项目（选项 2 / --stop）。' -ForegroundColor Red

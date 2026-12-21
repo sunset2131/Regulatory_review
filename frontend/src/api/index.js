@@ -68,6 +68,12 @@ export function logoutAdmin() {
   return api.post('/auth/logout').then((response) => response.data)
 }
 
+export const assetHandoffSettings = {
+  read: () => api.get('/settings/asset-handoff').then(({ data }) => data),
+  generate: () => api.post('/settings/asset-handoff/generate', {}).then(({ data }) => data.token),
+  save: (payload) => api.put('/settings/asset-handoff', payload).then(({ data }) => data),
+}
+
 export function fetchSettings(signal) {
   return api.get('/settings', { signal }).then((response) => response.data)
 }

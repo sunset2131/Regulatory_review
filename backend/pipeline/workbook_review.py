@@ -72,7 +72,7 @@ def current_review_rule(rule, kinds):
 
 def review_current_workbooks(kinds, workbooks, allowed_domains, *, verified_tables=None):
     issues, advisories, requirements, ordinary = [], [], set(), {}
-    tables, locations, findings = {}, {}, []
+    tables, locations, findings, reviewed_files = {}, {}, [], {}
 
     def add_issue(code, table, sheet, source, message, required):
         issues.append({"code": code, "table_code": table, "sheet": sheet, "row_number": None,
@@ -148,6 +148,9 @@ def review_current_workbooks(kinds, workbooks, allowed_domains, *, verified_tabl
                                 and not validation.is_explicitly_not_applicable(fields.get(key))]
                 if missing_rows:
                     ordinary[f"{name}·{labels[key]}"] = {"source_file": source, "sheet": name, "rows": missing_rows[:50], "total": len(missing_rows)}
+        if (kind != "accounts" and workbook.get("source_sha256") and workbook.get("snapshot_sha256")
+                and any(tables.get(code) for code in codes)):
+            reviewed_files[kind] = {key: workbook[key] for key in ("source_sha256", "snapshot_sha256")}
         if kind in {"assets", "devices"}:
             if host_available or not host_has_issue:
                 requirements.add("host_group")
@@ -188,6 +191,7 @@ def review_current_workbooks(kinds, workbooks, allowed_domains, *, verified_tabl
     advisories.sort(key=lambda entry: entry["severity"])
     failed = {key for issue in issues for key in issue["requirement_ids"]}
     return {"template_version": TEMPLATE_VERSION, "rules_version": RULES_VERSION,
+            **({"reviewed_files": reviewed_files} if reviewed_files and not issues else {}),
             "status": "failed" if issues else "passed", **validation.summarize(issues),
             "violations_total": len(issues), "advisories_total": len(advisories),
             "risk_total": sum(entry["severity"] == "P2" for entry in advisories),

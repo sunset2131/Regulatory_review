@@ -1,5 +1,6 @@
 import asyncio
 import json
+import secrets
 import time
 from contextlib import contextmanager
 from threading import BoundedSemaphore, Lock
@@ -9,6 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from services.runtime_settings import asset_handoff
 from services.runtime_settings.boundary import settings_client
 from services.runtime_settings.catalog import GROUPS, SettingsError
 
@@ -64,6 +66,34 @@ def get_settings(request: Request):
         return _failure(error)
 
 
+@router.get("/asset-handoff")
+def handoff_settings(request: Request):
+    try:
+        settings_client(request)
+        return _response(asset_handoff.view(_runtime(request)))
+    except SettingsError as error:
+        return _failure(error)
+
+
+@router.post("/asset-handoff/generate")
+def generate_handoff_token(request: Request):
+    try:
+        settings_client(request, write=True)
+        return _response({"token": secrets.token_hex(32)})
+    except SettingsError as error:
+        return _failure(error)
+
+
+@router.put("/asset-handoff")
+async def save_handoff_settings(request: Request):
+    try:
+        client = settings_client(request, write=True)
+        result = await run_in_threadpool(asset_handoff.save, _runtime(request), await _payload(request), client)
+        return _response(result)
+    except SettingsError as error:
+        return _failure(error)
+
+
 @router.patch("/groups/{group}")
 async def save_settings(group: str, request: Request):
     try:
@@ -91,7 +121,7 @@ def settings_history(request: Request, group: str = "", limit: int = Query(30, g
                      offset: int = Query(0, ge=0, le=1000000)):
     try:
         settings_client(request)
-        if group and group not in GROUPS:
+        if group and group not in GROUPS and group != asset_handoff.GROUP:
             raise SettingsError("设置分组不存在。", status=404)
         return _response(jsonable_encoder(_runtime(request).history(group, limit, offset)))
     except SettingsError as error:

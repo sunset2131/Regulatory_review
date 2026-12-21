@@ -16,6 +16,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse
 
 from services import authentication as auth
+from services.runtime_settings import asset_handoff
 from services.runtime_settings.boundary import request_authority, request_client_address
 
 
@@ -31,6 +32,13 @@ _SERVICE_ROUTES = {
     "PATCH": re.compile(rf"{_LEDGER_RECORDS}/[^/]+"),
 }
 _INTEGRATION_ROOT = "/api/integration/v1/"
+_HANDOFF_ROOT = _INTEGRATION_ROOT + "asset-handoffs"
+_HANDOFF_HTTP_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1/128",
+))
+_HANDOFF_ROUTE = re.compile(
+    _HANDOFF_ROOT + r"(?:/[0-9]{1,10}/(?:B|M|S|S-OS)/[0-9]{1,10}/(?:assets|devices|interfaces|k8s)(?:/(?:source|snapshot)\.xlsx)?)?"
+)
 _INTEGRATION_ROUTE = re.compile(
     r"/api/integration/v1/(?:systems|systems/\d+|systems/\d+/domains/(?:B|M|S|S-OS)/(?:review-summary|review-runs(?:/\d+(?:/items)?)?|assets/tables(?:/[a-z_]+/records)?))"
 )
@@ -91,12 +99,22 @@ class AuthenticationMiddleware:
         if (not is_api and path not in _INTEGRATION_DOC_PATHS) or (path == "/api/health" and method == "GET"):
             return await self.app(scope, receive, send)
         request = Request(scope)
+        runtime = getattr(request.app.state, "runtime_settings", None)
+
+        async def record(status):
+            version = getattr(request.state, "handoff_version", None)
+            if version is not None:
+                await run_in_threadpool(asset_handoff.record_access, runtime, request_client_address(request), version, status)
+
         try:
             self._check_transport(request, path)
             if path.startswith(_INTEGRATION_ROOT) and not request.headers.get("authorization"):
                 raise auth.login_required()
             if request.headers.get("authorization"):
-                self._check_service(request, path)
+                if path.startswith(_HANDOFF_ROOT):
+                    await run_in_threadpool(self._check_service, request, path)
+                else:
+                    self._check_service(request, path)
             else:
                 token = request.cookies.get(COOKIE)
                 session = await run_in_threadpool(auth.read_session, self.session_factory, token) if token else None
@@ -107,12 +125,14 @@ class AuthenticationMiddleware:
                         raise auth.AuthError(403, "AUTH_PASSWORD_CHANGE_REQUIRED", "请先修改初始或临时密码。")
                 request.state.auth_session = session
         except auth.AuthError as error:
+            await record(error.status)
             return await _failure(error)(scope, receive, send)
         except SQLAlchemyError:
             return await _unavailable()(scope, receive, send)
 
         async def no_cache(message):
             if message["type"] == "http.response.start":
+                await record(message["status"])
                 MutableHeaders(scope=message)["Cache-Control"] = "no-store"
             await send(message)
 
@@ -140,13 +160,25 @@ class AuthenticationMiddleware:
             raise auth.AuthError(403, "AUTH_SERVICE_SCOPE", "台账凭证无权访问该接口。")
 
     def _check_integration_service(self, request, path):
-        if request.method != "GET" or not _INTEGRATION_ROUTE.fullmatch(path):
+        handoff = path.startswith(_HANDOFF_ROOT)
+        routes = _HANDOFF_ROUTE if handoff else _INTEGRATION_ROUTE
+        if request.method != "GET" or not routes.fullmatch(path):
             raise auth.AuthError(403, "AUTH_SERVICE_SCOPE", "只读集成凭证无权访问该接口。")
         scheme, _, token = request.headers["authorization"].partition(" ")
-        configured_tokens = [value.strip() for value in os.environ.get("AUTH_REVIEW_READ_TOKENS", "").split(",") if value.strip()]
-        systems = _system_id_scope(os.environ.get("AUTH_REVIEW_READ_SYSTEM_IDS", ""))
-        domains = {value.strip().upper() for value in os.environ.get("AUTH_REVIEW_READ_DOMAINS", "").split(",") if value.strip()}
-        networks = _networks(os.environ.get("AUTH_REVIEW_READ_CIDRS", ""))
+        if handoff:
+            policy = asset_handoff.policy(getattr(request.app.state, "runtime_settings", None))
+            if not policy:
+                raise auth.login_required()
+            configured_tokens = [policy["token"]]
+            systems = None if policy["all_systems"] else set(policy["system_ids"])
+            domains = set(policy["domains"])
+            networks = [ipaddress.ip_network(net) for net in policy["cidrs"]]
+        else:
+            prefix = "AUTH_REVIEW_READ_"
+            configured_tokens = [value.strip() for value in os.environ.get(prefix + "TOKENS", "").split(",") if value.strip()]
+            systems = _system_id_scope(os.environ.get(prefix + "SYSTEM_IDS", ""))
+            domains = {value.strip().upper() for value in os.environ.get(prefix + "DOMAINS", "").split(",") if value.strip()}
+            networks = _networks(os.environ.get(prefix + "CIDRS", ""))
         if (scheme.lower() != "bearer" or not configured_tokens or systems == set() or not domains or not networks
                 or not domains.issubset({"B", "M", "S", "S-OS"})
                 or any(len(value) < 32 for value in configured_tokens)):
@@ -160,10 +192,19 @@ class AuthenticationMiddleware:
             client_ip = getattr(client_ip, "ipv4_mapped", None) or client_ip
         except ValueError:
             raise auth.AuthError(403, "AUTH_SERVICE_NETWORK", "调用来源不在授权网段内。") from None
+        if handoff:
+            request.state.handoff_version = policy["version"]
+            if not _request_context(request)[1] and (
+                not policy["allow_http"] or not any(client_ip in network for network in _HANDOFF_HTTP_NETWORKS)
+            ):
+                raise auth.AuthError(403, "AUTH_HTTPS_REQUIRED", "请使用 HTTPS，或在纳管设置中允许受信任的内网 HTTP。")
         if not any(client_ip in network for network in networks):
             raise auth.AuthError(403, "AUTH_SERVICE_NETWORK", "调用来源不在授权网段内。")
         _limit_integration_request(sha256(token.encode()).hexdigest(), address)
         request.state.integration_scope = {"system_ids": systems, "domains": domains}
+        if handoff:
+            request.state.integration_scope.update(kinds=set(policy["kinds"]), allow_source=policy["allow_source"])
+        request.state.asset_handoff = handoff
 
 
 def _positive_ids(value):

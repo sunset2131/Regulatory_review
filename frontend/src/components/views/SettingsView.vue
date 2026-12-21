@@ -19,7 +19,7 @@
             {{ totalPendingCount }} 项待生效
           </span>
           <span v-if="dirty" class="app-pill app-pill--blue">
-            {{ edits.length }} 项未保存
+            {{ handoffDirty ? '联动设置未保存' : edits.length + ' 项未保存' }}
           </span>
         </div>
       </div>
@@ -56,6 +56,7 @@
         <button
           type="button"
           class="settings-soft-btn"
+          v-if="groupKey !== 'asset_handoff'"
           :disabled="Boolean(busy) || dirty"
           :title="dirty ? '保存或取消修改后即可重新读取 .env' : '重新读取服务器 .env 文件'"
           @click="reload"
@@ -210,7 +211,9 @@
         </div>
 
         <!-- 空分组 -->
-        <div v-if="settings && !group" class="settings-card py-8 text-center text-sm text-slate-500">
+        <AssetHandoffSettings v-if="settings && groupKey === 'asset_handoff'"
+          @dirty="handoffDirty = $event" @pending="handoffPending = $event" @enabled="handoffEnabled = $event" />
+        <div v-else-if="settings && !group" class="settings-card py-8 text-center text-sm text-slate-500">
           该分组当前没有可用设置。
         </div>
 
@@ -744,11 +747,13 @@ import {
   Search,
   Send,
   ServerCog,
+  Link2,
   SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-vue-next'
 import SettingsField from './SettingsField.vue'
+import AssetHandoffSettings from './AssetHandoffSettings.vue'
 import SettingsSelect from './SettingsSelect.vue'
 import CoverageMapCard from './CoverageMapCard.vue'
 import DeploymentOverview from './DeploymentOverview.vue'
@@ -761,16 +766,21 @@ import {
 const props = defineProps({ groupKey: { type: String, required: true } })
 const emit = defineEmits(['select-group', 'dirty', 'pending'])
 const {
-  settings, group, drafts, edits, dirty, testableDirty, documentServiceDirty, busy, loadError, saveError, saveNotice,
+  settings, group, drafts, edits, dirty: fieldDirty, testableDirty, documentServiceDirty, busy, loadError, saveError, saveNotice,
   reloadError, reloadStatus, testOutcome, testError, history, historyLoading, historyError, setDraft, discard, load, save,
   reload, test, loadHistory,
 } = useSettings(toRef(props, 'groupKey'))
+const handoffDirty = ref(false)
+const handoffPending = ref(false)
+const handoffEnabled = ref(null)
+const dirty = computed(() => fieldDirty.value || handoffDirty.value)
 
 const GROUP_ICONS = {
   review_ai: Sparkles,
   mail: Mail,
   notifications: Bell,
   document_tools: FileText,
+  asset_handoff: Link2,
   review: SlidersHorizontal,
   deployment: ServerCog,
 }
@@ -780,6 +790,7 @@ const GROUP_SHORT_DESC = {
   mail: 'SMTP 与认证配置',
   notifications: '审后邮件提醒开关',
   document_tools: '解析服务地址与凭证',
+  asset_handoff: '交接令牌与只读权限',
   review: '并发、限流与材料分类',
   deployment: '端口、目录与数据库',
 }
@@ -833,7 +844,7 @@ const historyDialog = ref(null)
 const historyGroup = ref('')
 const historyOffset = ref(0)
 
-const pendingOperation = computed(() => Boolean(busy.value && busy.value !== 'load'))
+const pendingOperation = computed(() => handoffPending.value || Boolean(busy.value && busy.value !== 'load'))
 const testModeOptions = computed(() => [
   { value: 'saved', label: '已保存设置' },
   { value: 'draft', label: '当前运行时草稿', disabled: !testableDirty.value },
@@ -900,7 +911,8 @@ const recipientError = computed(() => testError.value?.fields.recipient
   || (testOutcome.value?.sentMail && testOutcome.value.status === 'invalid_recipient' ? testOutcome.value.message : ''))
 const matches = computed(() => {
   if (!keyword.value) return []
-  return (settings.value?.groups ?? []).flatMap((item) => item.fields
+  const handoff = { key: 'asset_handoff', fields: [{ key: 'Token / IP / HTTP', label: '资产平台联动、令牌与只读授权' }] }
+  return [...(settings.value?.groups ?? []), handoff].flatMap((item) => item.fields
     .filter((field) => [field.key, field.label, groupLabel(item.key)].some((text) => text?.toLowerCase().includes(keyword.value)))
     .map((field) => ({ group: item, field })))
 })
@@ -955,6 +967,8 @@ watch(documentServiceDirty, (value) => {
 }, { flush: 'sync' })
 watch(pendingOperation, (value) => emit('pending', value), { flush: 'sync' })
 watch(() => props.groupKey, () => {
+  handoffDirty.value = false
+  handoffPending.value = false
   expanded.value = {}
   testMode.value = 'saved'
   serviceTestMode.value = 'saved'
@@ -1007,6 +1021,7 @@ function groupPendingCount(key) {
 }
 
 function groupDotClass(key) {
+  if (key === 'asset_handoff') return handoffEnabled.value ? 'is-on' : 'is-off'
   if (groupPendingCount(key) > 0) return 'is-warn'
   const item = settings.value?.groups.find((entry) => entry.key === key)
   if (!item) return 'is-off'
@@ -1020,6 +1035,7 @@ function groupDotClass(key) {
 }
 
 function groupDotTitle(key) {
+  if (key === 'asset_handoff' && handoffEnabled.value === null) return '打开查看联动状态'
   const p = groupPendingCount(key)
   if (p > 0) return `${p} 项部署变更待生效`
   return groupDotClass(key) === 'is-on' ? '已启用或就绪' : '未启用或待配置'
@@ -1083,7 +1099,7 @@ async function openMatch({ group: matchGroup, field }) {
     await nextTick()
     if (matchGroup.key !== props.groupKey) return
   }
-  if (await focusField(field.key)) search.value = ''
+  if (matchGroup.key === 'asset_handoff' || await focusField(field.key)) search.value = ''
 }
 
 function serviceFieldLocked(field) {
@@ -1257,7 +1273,7 @@ function closeHistory() {
   border: 1px solid rgba(226, 232, 240, 0.85);
 }
 
-.settings-card__head {
+.settings-shell :deep(.settings-card__head) {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -1268,7 +1284,7 @@ function closeHistory() {
   border-bottom: 1px solid rgba(241, 245, 249, 0.95);
 }
 
-.settings-card__icon {
+.settings-shell :deep(.settings-card__icon) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1350,7 +1366,7 @@ function closeHistory() {
 }
 
 /* 按钮体系（严格复刻 32px 高、8px 圆角） */
-.settings-primary-btn {
+.settings-shell :deep(.settings-primary-btn) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1367,16 +1383,16 @@ function closeHistory() {
   transition: background-color 140ms ease, opacity 140ms ease;
 }
 
-.settings-primary-btn:hover:not(:disabled) {
+.settings-shell :deep(.settings-primary-btn:hover:not(:disabled)) {
   background: #1d4ed8;
 }
 
-.settings-primary-btn:disabled {
+.settings-shell :deep(.settings-primary-btn:disabled) {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.settings-soft-btn {
+.settings-shell :deep(.settings-soft-btn) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1393,12 +1409,12 @@ function closeHistory() {
   transition: background-color 140ms ease, color 140ms ease;
 }
 
-.settings-soft-btn:hover:not(:disabled) {
+.settings-shell :deep(.settings-soft-btn:hover:not(:disabled)) {
   background: #f8fafc;
   color: #0f172a;
 }
 
-.settings-soft-btn:disabled {
+.settings-shell :deep(.settings-soft-btn:disabled) {
   opacity: 0.45;
   cursor: not-allowed;
 }

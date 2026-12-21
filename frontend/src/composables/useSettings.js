@@ -6,6 +6,7 @@ export const SETTINGS_GROUPS = {
   mail: '邮件通道',
   notifications: '通知策略',
   document_tools: '通用文档解析服务',
+  asset_handoff: '资产平台联动',
   review: '审核与任务',
   deployment: '部署参数',
 }

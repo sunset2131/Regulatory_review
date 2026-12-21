@@ -89,6 +89,7 @@ from settings_router import router as settings_router
 from auth_router import COOKIE, AuthenticationMiddleware, router as auth_router
 from services import authentication, evidence_markdown, item_materials
 from integration_router import router as integration_router
+from asset_handoff_router import router as asset_handoff_router
 from services.runtime_settings.runtime import SettingsRuntime
 from services.process_control import InstanceLock, start_process_runtime, stop_owned_processes
 from services.request_runtime import RequestRuntimeMiddleware, run_heavy
@@ -221,6 +222,7 @@ app.include_router(asset_ledger_router.router, prefix="/api")
 app.include_router(settings_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
 app.include_router(integration_router, prefix="/api")
+app.include_router(asset_handoff_router, prefix="/api")
 app.state.auth_session_factory = SessionLocal
 app.add_middleware(RequestRuntimeMiddleware)
 app.add_middleware(AuthenticationMiddleware, session_factory=ReadSessionLocal)

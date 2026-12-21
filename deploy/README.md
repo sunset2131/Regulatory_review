@@ -10,6 +10,8 @@
 | 已有平台数据或旧版 HTTPS 部署 | 看[已有部署升级](operations.md#已有部署升级)，跳过空库初始化 |
 | 服务器不能联网 | 先[离线导入镜像](operations.md#离线交付)，再按数据库是否为空选择安装或升级 |
 
+**资产平台联动。** 完成初始化和管理员改密后，在「设置 → 资产平台联动」配置。无需向 Compose 或私有环境文件添加交接变量。保留 PostgreSQL 和原来的 `SETTINGS_ENCRYPTION_KEY`，重建容器后设置继续生效。旧交接环境变量不会自动导入。详见[配置与验收](../docs/asset-handoff-settings.md)。
+
 ## 1. 准备环境
 
 服务器需要 Docker、Docker Compose、Python 3（初始化配置时使用）、一个**可从容器访问的 PostgreSQL 空库**和文档服务镜像。前端和后端从本仓库构建。PostgreSQL 可运行在宿主机或独立数据库服务器上。
