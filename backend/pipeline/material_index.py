@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
+from uuid import uuid4
 
 from config import AI_API_KEY, AI_MAX_RETRIES, MATERIAL_CLASSIFICATION_CHUNK_SIZE, MATERIAL_CLASSIFICATION_CONCURRENCY, MATERIAL_CLASSIFICATION_MAX_CHUNKS, document_service_settings, setting, settings_scope, settings_values
 from services.document_service_client import DocumentServiceError
@@ -161,6 +162,7 @@ class MaterialIndex:
 
         def classify_batch(batch):
             request_budget = [retries]
+            session_id = uuid4().hex
             for _attempt in range(retries):
                 if request_budget[0] <= 0:
                     break
@@ -168,7 +170,8 @@ class MaterialIndex:
                     response = create_chat_completion(messages=[
                         {"role": "system", "content": '将文档内容块多标签分类。返回 {"blocks":[{"id":0,"categories":["asset_host"],"concrete":true}]}。类别仅 asset_host、interface、account、program、intro、other。介绍性架构/功能/集成段落标 intro；仅有具体清单、配置或部署数据才标 concrete=true。网址不是主机；人名不是账号。混合块可多标签。不要提取实体，不推测未出现的信息。'},
                         {"role": "user", "content": json.dumps(batch, ensure_ascii=False)},
-                    ], json_object=True, request_budget=request_budget, purpose="classification", attempt=_attempt + 1)
+                    ], json_object=True, request_budget=request_budget, session_id=session_id,
+                       purpose="classification", attempt=_attempt + 1)
                     payload = json.loads(response.choices[0].message.content or "{}")
                     items = payload.get("blocks")
                     ids = {entry["id"] for entry in batch}

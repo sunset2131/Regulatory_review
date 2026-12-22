@@ -28,7 +28,7 @@ from config import (
 )
 from db.handover_models import SystemInformationProfile
 from db.models import ReviewRun
-from pipeline.ai_client import review_chat_extra_body
+from pipeline.ai_client import is_command_code, provider_headers, review_chat_extra_body
 from .handover_errors import conflict, not_found
 from .handover_security import SECRET_RULE_VERSION, scan_secret
 
@@ -487,6 +487,8 @@ def _resolve_with_internal_ai(candidates: list[dict]) -> dict | None:
     try:
         base_url = setting("HANDOVER_PROFILE_AI_BASE_URL", HANDOVER_PROFILE_AI_BASE_URL)
         options = {}
+        if is_command_code(base_url):
+            options["default_headers"] = provider_headers(base_url)
         if settings_values():
             from services.runtime_settings.boundary import ai_http_client
 
@@ -506,7 +508,7 @@ def _resolve_with_internal_ai(candidates: list[dict]) -> dict | None:
                 ],
                 temperature=0,
                 response_format={"type": "json_object"},
-                extra_body=review_chat_extra_body(),
+                extra_body=review_chat_extra_body(base_url),
             )
         parsed = json.loads(response.choices[0].message.content or "{}")
         index = parsed.get("index")

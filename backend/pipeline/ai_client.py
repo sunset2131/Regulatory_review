@@ -36,7 +36,19 @@ _UNSUPPORTED_MARKERS = (
 )
 
 
-def opencode_go_headers(base_url: str) -> dict[str, str]:
+def is_command_code(base_url: str) -> bool:
+    url = urlsplit(base_url)
+    return (
+        url.scheme == "https"
+        and url.netloc.lower() in {"api.commandcode.ai", "api.commandcode.ai:443"}
+        and url.path.rstrip("/") == "/provider/v1"
+        and not (url.query or url.fragment)
+    )
+
+
+def provider_headers(base_url: str, session_id: str | None = None) -> dict[str, str]:
+    if is_command_code(base_url):
+        return {"CommandCode-Session-Id": session_id or uuid4().hex}
     url = urlsplit(base_url)
     if (
         url.scheme == "https"
@@ -54,7 +66,7 @@ def build_openai_client(
     options = {}
     if managed is None:
         managed = bool(settings_values())
-    if headers := opencode_go_headers(base_url):
+    if headers := provider_headers(base_url):
         options["default_headers"] = headers
     if managed:
         from services.runtime_settings.boundary import ai_http_client, validate_target
@@ -109,7 +121,10 @@ def get_client() -> _ReviewClient:
         return _client
 
 
-def review_chat_extra_body():
+def review_chat_extra_body(base_url: str | None = None):
+    if is_command_code(base_url if base_url is not None else setting("AI_BASE_URL", AI_BASE_URL)):
+        # Provider API routes to multiple models. Let each choose its reasoning defaults.
+        return {}
     body = openai_chat_extra_body()
     return {
         **body,
@@ -151,6 +166,7 @@ def create_chat_completion(
     request_budget: list[int] | None = None,
     purpose: str = "review",
     attempt: int = 1,
+    session_id: str | None = None,
 ):
     """Create a chat completion, optionally requesting JSON object output.
 
@@ -164,6 +180,10 @@ def create_chat_completion(
         "temperature": temperature,
         "extra_body": extra_body if extra_body is not None else review_chat_extra_body(),
     }
+    base_url = setting("AI_BASE_URL", AI_BASE_URL)
+    if is_command_code(base_url):
+        # Set before dispatch so separate workers and JSON fallback share the same ID.
+        kwargs["extra_headers"] = provider_headers(base_url, session_id)
     capability = _capability_key(kwargs["model"], kwargs["extra_body"])
     client = get_client()
     def request(**parameters):

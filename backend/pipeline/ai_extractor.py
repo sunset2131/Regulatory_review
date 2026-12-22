@@ -13,6 +13,7 @@
 import json
 import logging
 import re
+from uuid import uuid4
 
 from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH, setting, settings_scope
 from utils.time_utils import empty_time_entry, normalize_time_entry
@@ -286,6 +287,7 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
     last_raw = ""
     retries = setting("AI_MAX_RETRIES", AI_MAX_RETRIES)
     request_budget = [retries]
+    session_id = uuid4().hex
     for attempt in range(retries):
         if request_budget[0] <= 0:
             break
@@ -300,6 +302,7 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
                 ],
                 json_object=True,
                 request_budget=request_budget,
+                session_id=session_id,
                 purpose="extract:" + str(check_item.get("name", "")),
                 attempt=attempt + 1,
             )

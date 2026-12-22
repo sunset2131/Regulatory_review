@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from copy import deepcopy
+from uuid import uuid4
 
 from config import AI_MAX_RETRIES, MAX_TEXT_LENGTH, setting, settings_scope
 from utils.time_utils import empty_time_entry, normalize_time_entry
@@ -239,6 +240,7 @@ def _request_ai_score(
     last_raw = ""
     retries = setting("AI_MAX_RETRIES", AI_MAX_RETRIES)
     request_budget = [retries]
+    session_id = uuid4().hex
     for attempt in range(retries):
         if request_budget[0] <= 0:
             break
@@ -253,6 +255,7 @@ def _request_ai_score(
                 ],
                 json_object=True,
                 request_budget=request_budget,
+                session_id=session_id,
                 purpose="scoring",
                 attempt=attempt + 1,
             )

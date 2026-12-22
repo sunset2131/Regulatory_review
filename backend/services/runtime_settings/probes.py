@@ -15,7 +15,7 @@ from email.message import EmailMessage
 
 import httpx
 
-from pipeline.ai_client import opencode_go_headers
+from pipeline.ai_client import is_command_code, provider_headers
 from services.email_service import EmailConfigError, smtp_session
 from services.runtime_settings import boundary
 from services.runtime_settings.catalog import SettingsError
@@ -150,17 +150,18 @@ def _probe_ai(group: str, values: Mapping) -> dict:
         "temperature": 0,
         "max_tokens": 256,
     }
-    if thinking_type := values.get(prefix + "THINKING_TYPE"):
-        body["thinking"] = {"type": thinking_type}
-    if reasoning_effort := values.get(prefix + "REASONING_EFFORT"):
-        body["reasoning_effort"] = reasoning_effort
+    if not is_command_code(base_url):
+        if thinking_type := values.get(prefix + "THINKING_TYPE"):
+            body["thinking"] = {"type": thinking_type}
+        if reasoning_effort := values.get(prefix + "REASONING_EFFORT"):
+            body["reasoning_effort"] = reasoning_effort
     timeout = min(_PROBE_TIMEOUT, *(values.get(field, _PROBE_TIMEOUT) for field in timeout_fields))
     deadline = time.monotonic() + timeout
     with _suppress_probe_http_logs(), boundary.ai_http_client(endpoint) as client:
         with client.stream(
             "POST",
             base_url.rstrip("/") + "/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Accept-Encoding": "identity", **opencode_go_headers(base_url)},
+            headers={"Authorization": f"Bearer {key}", "Accept-Encoding": "identity", **provider_headers(base_url)},
             json=body,
             timeout=timeout,
             follow_redirects=False,

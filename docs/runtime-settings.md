@@ -107,6 +107,20 @@ Windows 默认读取项目根目录的 `.env`。Linux Compose 将后端的 `PLAT
 
 使用 OpenCode Go 时，服务地址填写 `https://opencode.ai/inference/go/openai/v1`。平台在连接测试及审核调用中自动添加 `x-opencode-session` 和标识平台的 `User-Agent`。`glm-5.3-flash` 可用 `enabled` 和 `low` 作为初始配置。地址 `https://opencode.ai/inference/openai/v1` 对应独立的按量计费接口，需要账户余额。
 
+### Command Code GOAT
+
+在“审核 AI”中填写以下三项。切换服务地址时请同时填写新服务的密钥，并先做连接测试。
+
+| 设置 | 值 |
+| --- | --- |
+| 服务地址 | `https://api.commandcode.ai/provider/v1`，不要追加 `/chat/completions` |
+| 模型 | 例如 `z-ai/glm-5.3-flash`，以账户可用且支持 Chat Completions 的模型 ID 为准 |
+| API Key | Command Code 账户签发的密钥 |
+
+仅在这个官方地址上，平台按 [Provider API 的会话要求](https://commandcode.ai/docs/provider#session-id) 自动添加 `CommandCode-Session-Id`。每次连接测试、每批材料分类、每次字段提取、评分和摘要请求各用独立的随机 ID。同一请求的解析重试和 JSON 格式回退复用原 ID。思考方式和推理强度使用服务商默认值，原有配置保留供其他服务使用。
+
+连接测试只发送固定短句。正式启用前，请确认材料允许交给该服务处理。交维预填仍使用独立配置和网络白名单，不会自动使用审核密钥或向外部审核模型回退。
+
 ## 材料阅读与下载
 
 平台已移除材料展示脱敏开关。升级后旧环境变量和已保存的 `MATERIAL_PRIVACY_REDACTION_ENABLED` 覆盖值均被忽略，无需改库或清理设置历史。新报告保存原值，报告导出、检查项、证据摘录、源文件预览和拓扑图不再受旧开关限制。已经写入历史报告的掩码无法还原。历史档案仍在且来源明确时，可从证据重新读取对应文件。
