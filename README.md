@@ -127,6 +127,8 @@ B 与 M 共用模板，分别保存审核历史。S-OS 对应 S 业务域的 OS 
 
 内置 AI 问答已移除。外部助手使用独立的[纳管数据只读集成接口](docs/review-data-integration.md)，可以按授权范围查询审核评分、历史轮次和正式资产台账。正式台账读写使用[资产台账接口](docs/asset-ledger-integration.md)及独立的 HTTPS 凭证。不要向调用方分发管理员密码或文档服务 Token。
 
+需要检查项详细值时，可给指定的一枚原只读凭据[开通审核明细](docs/review-data-integration.md#开通审核明细)。对接方可按系统名称直查，也可分页同步所有授权系统。详见[审核明细接口表](docs/review-data-integration-expanded-api-table.md)。
+
 浏览器通过同源 `/api` 使用管理员会话。上传接口以会话 ID 跟踪传输，以任务 ID 跟踪处理，以轮次 ID 读取已保存的结论。
 
 | 步骤 | 请求 | 客户端处理 |

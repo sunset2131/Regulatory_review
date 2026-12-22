@@ -1,5 +1,26 @@
 # 纳管审核数据只读集成接口
 
+基础查询见[原 8 个接口](review-data-integration-api-table.md)。按名称、轮次、检查项或跨系统批量读取详细值见[审核明细接口表](review-data-integration-expanded-api-table.md)。
+
+## 开通审核明细
+
+升级后默认关闭。开通只需要对接方原有的那枚 Bearer 令牌。其余只读令牌保留原权限。若多个客户端使用同一枚令牌，服务端无法区分这些客户端，开通前需核对实际分发情况。
+
+1. 检查原授权的系统、域和来源网段，确认已覆盖计划开放的范围。不要为了单个对接方放宽所有令牌共用的范围。确认令牌与台账写入、资产交接和文档服务凭据不同。
+2. 在受控终端运行下面的命令，按提示输入**单枚**原令牌。命令只输出该令牌的 SHA-256 十六进制指纹。不要把令牌直接写入命令行或提交到仓库。
+
+   ```bash
+   python3 -c "import getpass,hashlib; print(hashlib.sha256(getpass.getpass('Bearer token: ').strip().encode()).hexdigest())"
+   ```
+
+3. 在服务端私有环境文件设置 `AUTH_REVIEW_READ_DETAIL_TOKEN_SHA256` 为上一步的 64 位指纹，设置 `AUTH_REVIEW_READ_DETAIL_ENABLED=true`。保留原 `AUTH_REVIEW_READ_TOKENS`、`AUTH_REVIEW_READ_SYSTEM_IDS`、`AUTH_REVIEW_READ_DOMAINS`、`AUTH_REVIEW_READ_CIDRS`。指纹仅用于选择调用方。调用请求仍只发送原令牌。
+4. 如需开放阅读，先人工检查文件的可见内容、隐藏字段、元数据、批注、链接和可提取正文，确认没有负责人、联系人、联系方式或凭据。取 ZIP 内单个文件原始字节的 SHA-256 写入 `AUTH_REVIEW_READ_APPROVED_MATERIALS`，取工作簿内嵌图片字节的 SHA-256 写入 `AUTH_REVIEW_READ_APPROVED_IMAGES`。各自用逗号分隔。相同内容在已授权范围内复用同一批准结果。复审对比需要两个版本都批准。默认未核验文件只显示状态。
+5. 按部署方式重启后端。第一次升级镜像时也更新前端代理和 Compose 文件。按[镜像部署说明](../deploy/README.md)验证容器健康。检查原令牌访问 `GET /api/integration/v1/reviews?limit=1` 能取得授权数据，其他原令牌只可调用基础接口，写方法和审核报告下载均被拒绝。检查关键业务样本的字段、清单、整改和来源，特别是历史自由文本。
+
+停用明细时把 `AUTH_REVIEW_READ_DETAIL_ENABLED` 改为 `false` 并重启后端，保留指纹以维持原接口的人员过滤。轮换时同时更新原令牌和指纹，移除旧令牌。服务端的人员字段和文本过滤无法可靠识别所有缺少上下文的姓名，请在开放前核对样本。对外入口应使用 HTTPS，代理访问日志应避免记录完整查询字符串。
+
+## 基础接口说明
+
 适用于需要从纳管平台主动读取系统审核评分、历史轮次和正式资产台账的受信任后端服务。平台不会向调用方回调；本接口不提供审核、人工操作或台账写入能力。
 
 ## 1. 当前公网暴露情况

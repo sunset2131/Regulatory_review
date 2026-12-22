@@ -61,6 +61,15 @@ services:
       DATABASE_URL: ${DATABASE_URL:?Set external PostgreSQL connection}
       EVIDENCE_MARKDOWN_ENABLED: ${EVIDENCE_MARKDOWN_ENABLED:-true}
       PLATFORM_ENV_FILE: /app/settings/.env
+      # Leave unset keys absent so upgrades can still read the settings volume.
+      AUTH_REVIEW_READ_TOKENS:
+      AUTH_REVIEW_READ_SYSTEM_IDS:
+      AUTH_REVIEW_READ_DOMAINS:
+      AUTH_REVIEW_READ_CIDRS:
+      AUTH_REVIEW_READ_DETAIL_TOKEN_SHA256:
+      AUTH_REVIEW_READ_DETAIL_ENABLED:
+      AUTH_REVIEW_READ_APPROVED_MATERIALS:
+      AUTH_REVIEW_READ_APPROVED_IMAGES:
       UPLOAD_DIR: /app/uploads
       OUTPUT_DIR: /app/outputs
       LOG_DIR: /app/logs

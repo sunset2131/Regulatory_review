@@ -184,6 +184,7 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
         preview = (request.method == "GET" and request.url.path.startswith("/api/review-runs/")
                    and ("/evidence/" in request.url.path or "/materials/" in request.url.path)
                    and request.url.path.endswith(("/preview.pdf", "/markdown", "/comparison")))
+        preview = preview or (request.method == "GET" and request.url.path.startswith("/api/integration/v1/materials/"))
         document_tools_test = (request.method == "POST" and not upload
                                and request.url.path == "/api/settings/groups/document_tools/test")
         body_sent = asyncio.Event() if preview or document_tools_test else None

@@ -105,12 +105,18 @@ class InitEnvTests(unittest.TestCase):
         self.assertFalse(callers["other"] in json.dumps(backend))
 
         with self.target.open("a", encoding="utf-8") as stream:
+            stream.write("\nAUTH_REVIEW_READ_TOKENS=integration-fixture\nAUTH_REVIEW_READ_DETAIL_ENABLED=true\n")
             stream.write("\nEVIDENCE_MARKDOWN_ENABLED=false\nNPM_REGISTRY=https://npm.example.test/\n")
         updated = subprocess.run(
             ["docker", "compose", "--env-file", str(self.target), "-f", "compose.yaml", "config", "--format", "json"],
             cwd=init_env.TEMPLATE.parent, env=env, capture_output=True, check=True,
         )
         services = json.loads(updated.stdout)["services"]
+        for key, expected in (("AUTH_REVIEW_READ_TOKENS", "integration-fixture"),
+                              ("AUTH_REVIEW_READ_DETAIL_ENABLED", "true")):
+            self.assertEqual(services["backend"]["environment"][key], expected)
+            self.assertNotIn(key, services["frontend"]["environment"])
+            self.assertNotIn(key, services["document-service"]["environment"])
         self.assertEqual(services["backend"]["environment"]["EVIDENCE_MARKDOWN_ENABLED"], "false")
         for name in ("frontend", "backend"):
             self.assertEqual(services[name]["build"]["args"]["NPM_REGISTRY"], "https://npm.example.test/")

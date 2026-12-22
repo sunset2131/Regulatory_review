@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse
 
+from config import document_service_settings
 from services import authentication as auth
 from services.runtime_settings import asset_handoff
 from services.runtime_settings.boundary import request_authority, request_client_address
@@ -42,6 +43,11 @@ _HANDOFF_ROUTE = re.compile(
 _INTEGRATION_ROUTE = re.compile(
     r"/api/integration/v1/(?:systems|systems/\d+|systems/\d+/domains/(?:B|M|S|S-OS)/(?:review-summary|review-runs(?:/\d+(?:/items)?)?|assets/tables(?:/[a-z_]+/records)?))"
 )
+_DETAIL_ROUTE = re.compile(
+    _INTEGRATION_ROOT + r"(?:reviews|extractions|monitor-commands|assets/history|progress|(?:materials|topology)/[A-Za-z0-9_=-]+)"
+)
+# This registered code contains a digit and was never matched by the original scope.
+_K8S_RECORDS = re.compile(_INTEGRATION_ROOT + r"systems/\d+/domains/(?:B|M|S)/assets/tables/k8s_service/records")
 _INTEGRATION_DOC_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
 _password_slots = BoundedSemaphore(2)
 _attempt_lock = Lock()
@@ -155,14 +161,18 @@ class AuthenticationMiddleware:
         configured = os.environ.get("AUTH_ASSET_LEDGER_TOKEN", "")
         if scheme.lower() != "bearer" or len(configured) < 32 or not compare_digest(token.encode(), configured.encode()):
             raise auth.login_required()
+        if token in _read_tokens():
+            raise auth.AuthError(403, "AUTH_SERVICE_SCOPE", "台账与只读集成不可复用凭证。")
         pattern = _SERVICE_ROUTES.get(request.method)
         if pattern is None or not pattern.fullmatch(path):
             raise auth.AuthError(403, "AUTH_SERVICE_SCOPE", "台账凭证无权访问该接口。")
 
-    def _check_integration_service(self, request, path):
+    @staticmethod
+    def _check_integration_service(request, path, *, recheck=False):
         handoff = path.startswith(_HANDOFF_ROOT)
         routes = _HANDOFF_ROUTE if handoff else _INTEGRATION_ROUTE
-        if request.method != "GET" or not routes.fullmatch(path):
+        detail_route = _DETAIL_ROUTE.fullmatch(path) or _K8S_RECORDS.fullmatch(path)
+        if request.method != "GET" or not (routes.fullmatch(path) or detail_route):
             raise auth.AuthError(403, "AUTH_SERVICE_SCOPE", "只读集成凭证无权访问该接口。")
         scheme, _, token = request.headers["authorization"].partition(" ")
         if handoff:
@@ -175,7 +185,7 @@ class AuthenticationMiddleware:
             networks = [ipaddress.ip_network(net) for net in policy["cidrs"]]
         else:
             prefix = "AUTH_REVIEW_READ_"
-            configured_tokens = [value.strip() for value in os.environ.get(prefix + "TOKENS", "").split(",") if value.strip()]
+            configured_tokens = _read_tokens()
             systems = _system_id_scope(os.environ.get(prefix + "SYSTEM_IDS", ""))
             domains = {value.strip().upper() for value in os.environ.get(prefix + "DOMAINS", "").split(",") if value.strip()}
             networks = _networks(os.environ.get(prefix + "CIDRS", ""))
@@ -200,11 +210,29 @@ class AuthenticationMiddleware:
                 raise auth.AuthError(403, "AUTH_HTTPS_REQUIRED", "请使用 HTTPS，或在纳管设置中允许受信任的内网 HTTP。")
         if not any(client_ip in network for network in networks):
             raise auth.AuthError(403, "AUTH_SERVICE_NETWORK", "调用来源不在授权网段内。")
-        _limit_integration_request(sha256(token.encode()).hexdigest(), address)
+        digest = sha256(token.encode()).hexdigest()
+        if not recheck:
+            _limit_integration_request(digest, address)
         request.state.integration_scope = {"system_ids": systems, "domains": domains}
         if handoff:
             request.state.integration_scope.update(kinds=set(policy["kinds"]), allow_source=policy["allow_source"])
+        else:
+            fingerprint = os.environ.get("AUTH_REVIEW_READ_DETAIL_TOKEN_SHA256", "").strip().lower()
+            privacy = compare_digest(fingerprint.encode(), digest.encode())
+            enabled = os.environ.get("AUTH_REVIEW_READ_DETAIL_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+            detail = privacy and enabled and token not in (
+                os.environ.get("AUTH_ASSET_LEDGER_TOKEN"), document_service_settings().get("DOCUMENT_SERVICE_TOKEN"),
+                os.environ.get("DOCUMENT_SERVICE_DEFAULT_TOKEN"),
+            )
+            if detail_route and not detail:
+                raise auth.AuthError(403, "AUTH_SERVICE_SCOPE", "只读集成凭证无权访问该接口。")
+            # Continue suppressing personal data on legacy reads when the new routes are turned off.
+            request.state.integration_scope.update(detail=detail, digest=digest, privacy=privacy)
         request.state.asset_handoff = handoff
+
+
+def _read_tokens():
+    return [value.strip() for value in os.environ.get("AUTH_REVIEW_READ_TOKENS", "").split(",") if value.strip()]
 
 
 def _positive_ids(value):

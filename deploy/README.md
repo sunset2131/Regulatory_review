@@ -94,6 +94,21 @@ review_compose exec backend python scripts/manage_admin.py activate
 
 如需关闭两份列表中的正文阅读、下载和复审对比，在私有 env 文件中设置 `EVIDENCE_MARKDOWN_ENABLED=false`，执行 `review_compose up -d --no-deps --no-build --force-recreate --wait backend` 并刷新页面。报告、原生格式展示和拓扑图仍可查看。恢复时改回 `true` 并重建 backend 容器。
 
+### 开通对接方审核明细
+
+使用[开通审核明细](../docs/review-data-integration.md#开通审核明细)中的步骤，在本机私有 `review.env` 维护原只读范围和扩展开关。随仓 Compose 只向后端传入这些配置，未设置的键可继续由已有设置卷提供。不要用空值覆盖卷内的原配置。可选字段见 [.env.example](.env.example) 第 6 节。
+
+升级请保留原 PostgreSQL、设置密钥、项目名称和业务卷。完成[升级检查](operations.md#已有部署升级)且本地已有相应标签的前端、后端和文档服务镜像后，执行下列命令。使用镜像包时先用 `docker image load -i <镜像包路径>` 导入对应版本，确认镜像标签与配置一致。
+
+```bash
+review_compose config --quiet
+review_compose up --no-build --pull never -d --wait
+review_compose exec -T backend python scripts/manage_database.py check
+review_compose ps
+```
+
+仅调整授权配置时可用 `review_compose up --no-build --pull never --no-deps --force-recreate -d --wait backend`。前端、后端和文档服务均应为 `healthy`。通过前端入口验证[直接查询](../docs/review-data-integration-expanded-api-table.md#直接查询)。应用升级不会自动为原令牌打开明细权限。
+
 ### 局域网访问
 
 第 2 步已填内网地址时，无需再改配置。如果从本机切换到局域网访问，例如服务器 IP 为 `192.168.1.100`，在 `review.env` 中改这两行，并只向需要的网段开放 8080 端口。

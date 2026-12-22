@@ -49,6 +49,10 @@ def snapshot(db, run_id, item_id):
     run, item = evidence._load_run_item(db, run_id, item_id)
     data = evidence._item_data(item)
     history = evidence._evidence_history(db, run, item, data)
+    return build_scope(run, item, data, history)
+
+
+def build_scope(run, item, data, history):
     if not history or not history[-1].full:
         raise MaterialError("archive_missing", "审核基准链不完整，无法确定有效材料。")
     references = {row.id: set() for row in history}
@@ -116,20 +120,26 @@ def _read_status(member):
     return "ready"
 
 
-def _scan(scope, archive, deadline):
+def _catalog(archive, deadline):
     if archive.path.stat().st_size > setting("REVIEW_MAX_UPLOAD_BYTES", REVIEW_MAX_UPLOAD_BYTES):
         raise MaterialError("document_limit_exceeded", "原始档案超过读取上限。")
     directories = set()
     members = documents._scan_archive(archive.path.parent, {"path": str(archive.path), "run_id": archive.run_id},
                                       deadline, catalog_dirs=directories).values()
+    return directories, members
+
+
+def _scan(scope, archive, deadline, catalog):
+    directories, members = catalog(archive, deadline)
     folder = _folder(directories, members, scope.item_name)
     if not folder:
         return
     refs = _references(members, archive.references)
-    for member in members:
-        path = member["file"]
+    for entry in members:
+        path = entry["file"]
         if not path.startswith(folder):
             continue
+        member = entry.copy()
         key = unicodedata.normalize("NFC", path[len(folder):]).casefold()
         member["run_no"] = archive.run_no
         member["referenced"] = refs.get(path, False)
@@ -138,12 +148,12 @@ def _scan(scope, archive, deadline):
         yield key, member
 
 
-def _versions(scope, deadline):
+def _versions(scope, deadline, *, catalog=_catalog):
     active, previous = {}, {}
     try:
         for archive in scope.archives:
             evidence._remaining(deadline)
-            for key, member in _scan(scope, archive, deadline):
+            for key, member in _scan(scope, archive, deadline, catalog):
                 if key not in active:
                     active[key] = member
                     if len(active) > evidence.MAX_SOURCE_MEMBERS:
