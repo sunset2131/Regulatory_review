@@ -227,7 +227,7 @@ class ReviewPerformanceTest(unittest.TestCase):
                     self.assertEqual((await client.get(path)).status_code, 200)
 
         with patch.object(main, "SessionLocal", return_value=nullcontext(None)), \
-             patch("auth_router.auth.read_session", return_value=Session("fixture", False)), \
+             patch("auth_router.auth.read_session", return_value=Session("fixture", False, username="reviewer")), \
              patch.object(main, "get_review_run_detail", return_value=large_report), \
              patch.object(main, "get_review_run_raw", return_value=large_report), \
              patch.object(main, "list_milestones", return_value={"items": [], "total": 0}), \

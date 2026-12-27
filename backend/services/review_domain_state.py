@@ -5,6 +5,12 @@ from db.models import ReviewRun
 from services.domain_catalog import stored_review_domain
 
 
+def canonical_domain_column(current, legacy):
+    """Normalize aliases consistently in window partitions and history filters."""
+    value = func.coalesce(current, legacy)
+    return case((value == "BM", "B"), (value == "OS", "S-OS"), else_=value)
+
+
 def run_domain_condition(review_domain):
     category = stored_review_domain(review_domain, None)
     legacy_values = {"B": ("B", "BM"), "S-OS": ("S-OS", "OS")}.get(category, (category,))
@@ -15,8 +21,7 @@ def run_domain_condition(review_domain):
 
 
 def latest_run_ids(system_id, review_domain=None):
-    category = func.coalesce(ReviewRun.review_domain, ReviewRun.domain)
-    canonical = case((category == "BM", "B"), (category == "OS", "S-OS"), else_=category)
+    canonical = canonical_domain_column(ReviewRun.review_domain, ReviewRun.domain)
     query = select(
         ReviewRun.id.label("run_id"),
         func.row_number().over(

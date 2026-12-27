@@ -1,139 +1,117 @@
 <template>
   <div class="flex min-w-0 flex-col gap-4">
+    <Card as="section" v-if="run?.review_type === 'force_pass'" class="gap-2 border-[color:var(--color-primary-border)] bg-accent p-4 [overflow-wrap:anywhere]" aria-label="人工确认记录">
+      <h2 class="font-semibold">本轮人工确认通过</h2>
+      <p>下方保留原始检查项和分数。人工确认仅针对该材料域，现场验收另行记录。</p>
+      <dl class="flex flex-wrap gap-x-6 gap-y-1 text-[color:var(--color-muted)]">
+        <div class="flex gap-2"><dt>确认人</dt><dd>{{ report?.manual_confirmation?.username || '未记录' }}</dd></div>
+        <div class="flex gap-2"><dt>确认时间</dt><dd>{{ run.created_at ? formatFullDate(run.created_at) : '未记录' }}</dd></div>
+        <div class="flex w-full gap-2"><dt class="shrink-0">确认说明</dt><dd class="min-w-0 whitespace-pre-wrap">{{ report?.manual_confirmation?.reason || '未记录' }}</dd></div>
+      </dl>
+    </Card>
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <div class="card card-hover p-4.5">
+      <Card class="gap-0 p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">系统 / 域</p>
         <p class="mt-1.5 truncate text-base font-bold text-slate-900">{{ systemTitle }}</p>
-        <!-- 材料域只增不换：这里只标该轮自己的域与类型，没有「切换」这回事 -->
+        <!-- 按该轮材料展示所属域与类型，避免套用系统当前最新域。 -->
         <p class="mt-0.5 text-xs text-slate-500">{{ materialDomainLabel(run || report || system) }}</p>
-      </div>
-      <div class="card card-hover p-4.5">
+      </Card>
+      <Card class="gap-0 p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">检查项结论</p>
         <p class="num mt-1.5 text-2xl font-bold text-slate-900">{{ summary.passed ?? 0 }} <span class="text-base font-normal text-slate-400">/ {{ summary.total ?? checks.length }} 通过</span></p>
         <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs font-medium">
           <span v-if="summary.failed" class="font-semibold text-rose-500">未通过 {{ summary.failed }} 项</span>
-          <span v-else class="font-semibold text-emerald-600">全部检查项均已通过</span>
-          <span v-if="warningCount" class="rounded border border-amber-200/60 bg-amber-50 px-1.5 py-0.2 text-[0.7rem] font-normal text-amber-700">
-            含 {{ warningCount }} 项预警
-          </span>
+          <span v-else-if="summary.failed === 0 && (summary.total || checks.length)" class="font-semibold text-emerald-600">全部检查项均已通过</span>
+          <Badge v-if="warningCount" variant="warn">含 {{ warningCount }} 项预警</Badge>
         </div>
-      </div>
-      <div class="card card-hover p-4.5">
+      </Card>
+      <Card class="gap-0 p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">本轮平均分</p>
         <p class="num mt-1.5 text-2xl font-bold text-slate-900">{{ formatScore(summary.average_score) }} <span class="text-sm font-normal text-slate-400">分</span></p>
         <p class="mt-0.5 text-xs text-slate-500">单项通过线 {{ summary.threshold ?? 80 }} 分 · 均分仅供参考</p>
-      </div>
-      <div class="card card-hover p-4.5">
+      </Card>
+      <Card class="gap-0 p-4.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">材料覆盖率</p>
         <p class="num mt-1.5 text-2xl font-bold text-slate-900">{{ formatPercent(summary.coverage_rate) }}</p>
-        <p class="mt-0.5 text-xs text-slate-500">已具备 {{ summary.coverage_found ?? 0 }} / {{ summary.coverage_total ?? 0 }} 项材料</p>
-      </div>
+        <p class="mt-0.5 text-xs text-slate-500">{{ coverage.total ? `已具备 ${coverage.found} / ${coverage.total} 项材料` : '暂无覆盖统计' }}</p>
+      </Card>
     </div>
 
     <div class="grid min-w-0 grid-cols-1 gap-4 2xl:grid-cols-[minmax(0,1fr)_320px]">
       <AppCard body-class="p-0">
         <template #header>
           <div class="min-w-0">
-            <h2 class="label">检查项评分</h2>
+            <h2 ref="checkHeading" tabindex="-1" class="label">检查项评分</h2>
             <p class="mt-0.5 text-xs text-[color:var(--color-muted)]">{{ visible.length }}/{{ checks.length }} 项</p>
           </div>
         </template>
         <template #actions>
-          <div class="relative w-40 sm:w-48">
-            <Search class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
+          <div class="min-w-0 w-44 sm:w-52">
+            <SearchField
               v-model="checkQuery"
-              type="text"
-              class="field h-9 w-full pl-8 pr-7 text-xs"
+              label="筛选检查项"
+              clear-label="清除检查项关键词"
               placeholder="筛选检查项…"
-              aria-label="筛选检查项"
             />
-            <button
-              v-if="checkQuery"
-              type="button"
-              class="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-              aria-label="清除检查项关键词"
-              @click="checkQuery = ''"
-            >
-              <X class="h-3.5 w-3.5" />
-            </button>
           </div>
+          <SegmentedControl v-model="filter" label="检查项状态" :options="filters" />
+          <NativeSelect v-model="sort" aria-label="检查项排序">
+            <NativeSelectOption value="default">默认顺序</NativeSelectOption>
+            <NativeSelectOption value="asc">评分从低到高</NativeSelectOption>
+            <NativeSelectOption value="desc">评分从高到低</NativeSelectOption>
+          </NativeSelect>
 
-          <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
-            <button
-              v-for="option in filters"
-              :key="option.value"
-              type="button"
-              class="h-7.5 rounded-[8px] px-3 text-xs font-medium transition-[background-color,color]"
-              :class="filter === option.value ? 'bg-blue-600 font-semibold text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
-              @click="filter = option.value"
-            >
-              {{ option.label }}
-            </button>
-          </div>
-
-          <span class="relative">
-            <select v-model="sort" class="h-9 appearance-none rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pr-7 pl-2.5 text-xs font-medium text-slate-600 shadow-2xs outline-none transition-[border-color,box-shadow] focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15">
-              <option value="default">默认顺序</option>
-              <option value="asc">评分从低到高</option>
-              <option value="desc">评分从高到低</option>
-            </select>
-            <ChevronDown :size="13" class="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-slate-400" />
-          </span>
-
-          <button
+          <Button
             v-if="visible.length"
             type="button"
-            class="btn h-9 px-2.5 text-xs"
+            variant="outline"
             @click="toggleExpandAll"
           >
-            <component :is="allExpanded ? ChevronsDownUp : ChevronsUpDown" :size="13" class="text-slate-500" />
+            <component data-icon="inline-start" :is="allExpanded ? ChevronsDownUp : ChevronsUpDown" class="text-slate-500" />
             <span>{{ allExpanded ? '全部收起' : '全部展开' }}</span>
-          </button>
+          </Button>
         </template>
 
+        <Alert v-if="locationNotice" variant="warning" role="status" class="rounded-none border-x-0 border-t-0">
+          {{ locationNotice }}
+        </Alert>
         <div v-if="!visible.length" class="px-5 py-12 text-center text-sm text-[color:var(--color-muted)]">
           当前筛选下没有检查项。
         </div>
         <ul v-else ref="checkListRef" class="divide-hair">
-          <li v-for="(item, index) in visible" :key="`${item.item_name}-${index}`">
+          <li v-for="(item, index) in currentChecks" :key="checkKey(item)" :data-report-key="checkKey(item)">
             <CheckItem
               :item="item"
               :index="index"
-              :expand-command="expandCommandFor(item.item_name)"
-              :highlighted="highlightedItemName === item.item_name"
+              :expand-command="expandCommandFor(checkKey(item))"
+              :highlighted="highlightedItemName === checkKey(item)"
               @open="$emit('open-item', $event)"
               @open-fields="$emit('open-fields', $event)"
             />
           </li>
         </ul>
+        <AppPagination
+          v-if="visible.length > 10" label="检查项分页" unit="项" class="border-t border-[color:var(--color-hair)] px-4 py-3"
+          :page="page" :page-size="pageSize" :total="visible.length"
+          @update:page="setPage" @update:page-size="setPage(1, $event)"
+        />
       </AppCard>
 
-      <div class="flex flex-col gap-4">
-        <AppCard v-if="trend.length >= 2" title="轮次均分" :subtitle="trendSubtitle">
-          <div class="h-16">
-            <Sparkline :points="trend" color="var(--color-primary)" :min="0" :max="100" />
-          </div>
-          <div class="mt-2 flex justify-between text-[0.68rem] text-[color:var(--color-faint)]">
-            <span>{{ trend[0]?.label }}</span>
-            <span>最新 {{ trend[trend.length - 1]?.display }}</span>
-          </div>
-        </AppCard>
+      <div class="flex min-w-0 flex-col gap-4">
+        <ScoreTrendCard v-if="trend" :series="trend" />
 
         <AppCard title="材料覆盖" :subtitle="coverageSubtitle">
-          <div class="h-2 overflow-hidden rounded-full bg-[#eef0f3]">
-            <div class="bar-in h-full rounded-full bg-[color:var(--color-primary)]" :style="{ width: coverage.percent + '%' }" />
-          </div>
+          <Progress v-if="coverage.total" aria-label="材料覆盖" :model-value="coverage.found" :max="coverage.total" />
           <ul class="mt-3 max-h-[380px] space-y-1 overflow-auto pr-1">
             <li
               v-for="entry in coverage.entries"
               :key="entry.name"
               class="border-b border-[color:var(--color-hair)] py-1 last:border-0"
             >
-              <button
+              <Button variant="ghost" size="sm"
                 v-if="entry.targetCheckItem"
                 type="button"
-                class="group flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-sm transition-colors hover:bg-blue-50/70"
+                class="group w-full justify-between gap-2 px-2 text-left text-sm enabled:hover:bg-accent"
                 :title="`点击定位到检查项「${entry.targetCheckItem}」`"
                 @click="locateCheckItem(entry.targetCheckItem)"
               >
@@ -144,9 +122,9 @@
                   <span class="text-xs font-semibold" :class="entry.found ? 'text-[color:var(--color-ok)]' : 'text-[color:var(--color-bad)]'">
                     {{ entry.found ? '已覆盖' : '缺失' }}
                   </span>
-                  <ArrowUpRight class="h-3.5 w-3.5 text-slate-300 transition-colors group-hover:text-blue-600" />
+                  <ArrowUpRight class="h-3.5 w-3.5 text-slate-300 group-hover:text-blue-600" />
                 </span>
-              </button>
+              </Button>
               <div v-else class="flex items-center justify-between gap-2 px-2 py-1 text-sm">
                 <span class="min-w-0 truncate text-[color:var(--color-ink-soft)]">{{ entry.name }}</span>
                 <span class="shrink-0 text-xs font-semibold" :class="entry.found ? 'text-[color:var(--color-ok)]' : 'text-[color:var(--color-bad)]'">
@@ -163,12 +141,21 @@
 </template>
 
 <script setup>
+import { Alert } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Card } from '@/components/ui/card'
+import { Progress } from '@/components/ui/progress'
+import SegmentedControl from '@/components/ui/SegmentedControl.vue'
+import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import SearchField from '@/components/ui/SearchField.vue'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { ArrowUpRight, ChevronDown, ChevronsDownUp, ChevronsUpDown, Search, X } from 'lucide-vue-next'
+import { ArrowUpRight, ChevronsDownUp, ChevronsUpDown } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
-import Sparkline from '../ui/Sparkline.vue'
+import AppPagination from '../ui/AppPagination.vue'
+import ScoreTrendCard from '../report/ScoreTrendCard.vue'
 import CheckItem from '../report/CheckItem.vue'
-import { formatDate, formatPercent, formatScore, materialDomainLabel, reviewDomainLabel } from '../../lib/format'
+import { compareScores, formatFullDate, formatPercent, formatScore, materialDomainLabel, scoreTrendSeries } from '../../lib/format'
 import { resolveCoverageRuleFamily, resolveMappedCheckItem } from '../../lib/coverageMap'
 
 const props = defineProps({
@@ -202,7 +189,7 @@ const bulkExpandCommand = ref(null)
 const itemExpandCommands = reactive({})
 const highlightedItemName = ref('')
 const checkListRef = ref(null)
-const pendingFocusName = ref('')
+const locationNotice = ref('')
 let highlightTimer = null
 let commandSeq = 0
 
@@ -214,9 +201,9 @@ const visible = computed(() => {
   const q = checkQuery.value.trim().toLowerCase()
   const list = checks.value.filter((item) => {
     const status = item.review_status || ((item.pass ?? item.passed) ? 'passed' : 'failed')
-    if (filter.value === 'pass' && (item.pass ?? item.passed) !== true) return false
+    if (filter.value === 'pass' && status !== 'passed') return false
     if (filter.value === 'fail' && status !== 'failed') return false
-    if (filter.value === 'warning' && !(status === 'warning' || item.score_level === 'warning')) return false
+    if (filter.value === 'warning' && status !== 'warning') return false
     if (!q) return true
     const haystack = [
       item.item_name,
@@ -226,11 +213,34 @@ const visible = computed(() => {
     ].filter(Boolean).join(' ').toLowerCase()
     return haystack.includes(q)
   })
-  const scored = list.map((item, index) => ({ item, index }))
-  if (sort.value === 'asc') scored.sort((a, b) => toScore(a.item.score) - toScore(b.item.score))
-  else if (sort.value === 'desc') scored.sort((a, b) => toScore(b.item.score) - toScore(a.item.score))
-  return scored.map(({ item }) => item)
+  if (sort.value === 'asc' || sort.value === 'desc') {
+    list.sort((a, b) => compareScores(a.score, b.score, sort.value))
+  }
+  return list
 })
+
+const page = ref(1)
+const pageSize = ref(20)
+const checkHeading = ref(null)
+const currentChecks = computed(() => visible.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+const checkKeys = computed(() => new Map(checks.value.map((item, index) => [
+  item, String(item.review_item_id ?? item.id ?? ('row-' + index)),
+])))
+const checkKey = item => checkKeys.value.get(item)
+watch([filter, checkQuery, sort, pageSize], () => {
+  page.value = 1
+  locationNotice.value = ''
+}, { flush: 'sync' })
+watch(() => visible.value.length, count => {
+  page.value = Math.max(1, Math.min(page.value, Math.ceil(count / pageSize.value)))
+})
+async function setPage(index, size = pageSize.value) {
+  pageSize.value = size
+  page.value = index
+  await nextTick()
+  checkHeading.value?.focus({ preventScroll: true })
+  checkHeading.value?.scrollIntoView({ block: 'start' })
+}
 
 const reportDomainFamily = computed(() => resolveCoverageRuleFamily(
   props.run?.review_domain
@@ -253,32 +263,20 @@ const coverage = computed(() => {
   const total = s.coverage_total ?? entries.length
   const found = s.coverage_found ?? entries.filter((entry) => entry.found).length
   const linkedCount = entries.filter((entry) => entry.targetCheckItem).length
-  return { entries, total, found, linkedCount, percent: total ? Math.round((found / total) * 100) : 0 }
+  return { entries, total, found, linkedCount }
 })
 
 const coverageSubtitle = computed(() => {
+  if (!coverage.value.total) return '暂无覆盖统计'
   const base = `${coverage.value.found}/${coverage.value.total} 项具备`
   return coverage.value.linkedCount ? `${base} · 点击可定位检查项` : base
 })
 
-const trendSubtitle = computed(() => {
-  const domain = props.run?.review_domain || props.run?.domain
-  return domain ? `${reviewDomainLabel(domain)} 各轮均分` : '近几轮趋势'
-})
-
 // 均分趋势只看同一材料域的轮次：多域并存后 run_no 是全局编号，混在一起会画成一条假的趋势线。
 const trend = computed(() => {
-  const domain = props.run?.review_domain || props.run?.domain || ''
-  return [...props.rounds]
-    .filter((candidate) => !domain || (candidate.review_domain || candidate.domain) === domain)
-    .filter((candidate) => Number.isFinite(Number(candidate.average_score)))
-    .sort((a, b) => (a.domain_run_no || a.run_no) - (b.domain_run_no || b.run_no))
-    .map((candidate) => ({
-      label: `第 ${candidate.domain_run_no ?? candidate.run_no} 轮`,
-      date: formatDate(candidate.created_at),
-      value: Number(candidate.average_score),
-      display: `分数 ${formatScore(candidate.average_score)}`,
-    }))
+  const domain = props.run?.review_domain || props.run?.domain || 'all'
+  const series = scoreTrendSeries(props.rounds, domain)
+  return series.length === 1 ? series[0] : null
 })
 
 function expandCommandFor(itemName) {
@@ -293,57 +291,53 @@ function toggleExpandAll() {
   bulkExpandCommand.value = { state: allExpanded.value, token: ++commandSeq }
 }
 
-async function locateCheckItem(targetName) {
+async function locateCheckItem(targetName, targetId) {
   const name = String(targetName || '').trim()
-  if (!name) return
-  if (!checks.value.some((item) => item.item_name === name)) {
-    pendingFocusName.value = name
+  if (!name && targetId == null) return
+  // 有 ID 时绝不退回到名称。旧轮无 ID 时仅允许唯一名称直接定位。
+  const matches = checks.value.filter(item => targetId != null
+    ? item.review_item_id === targetId
+    : String(item.item_name || '').trim() === name)
+  locationNotice.value = ''
+  filter.value = 'all'
+  const ambiguous = targetId == null && matches.length > 1
+  checkQuery.value = ambiguous ? name : ''
+  if (matches.length !== 1) {
+    page.value = 1
+    highlightedItemName.value = ''
+    locationNotice.value = ambiguous
+      ? `本轮有 ${matches.length} 个同名检查项，已按名称筛选，请核对后展开。`
+      : '无法在本轮报告中准确定位该检查项，请核对报告。'
+    await nextTick()
+    checkHeading.value?.focus({ preventScroll: true })
+    checkHeading.value?.scrollIntoView({ block: 'center' })
     return
   }
-  pendingFocusName.value = ''
-  filter.value = 'all'
-  checkQuery.value = ''
-  itemExpandCommands[name] = { state: true, token: ++commandSeq }
-  highlightedItemName.value = name
+  const index = visible.value.indexOf(matches[0])
+  page.value = Math.floor(index / pageSize.value) + 1
+  const key = checkKey(matches[0])
+  itemExpandCommands[key] = { state: true, token: ++commandSeq }
+  highlightedItemName.value = key
   clearTimeout(highlightTimer)
   highlightTimer = setTimeout(() => {
-    if (highlightedItemName.value === name) highlightedItemName.value = ''
+    if (highlightedItemName.value === key) highlightedItemName.value = ''
   }, 1800)
 
   await nextTick()
-  const container = checkListRef.value
-  if (!container) return
-  const nodes = container.querySelectorAll('[data-check-item-name]')
-  for (const node of nodes) {
-    if (node.getAttribute('data-check-item-name') === name) {
-      node.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      break
-    }
-  }
+  const row = checkListRef.value?.children[index % pageSize.value]
+  if (row?.dataset.reportKey !== key) return
+  row.querySelector('button[aria-expanded]')?.focus({ preventScroll: true })
+  row.scrollIntoView({ behavior: 'instant', block: 'center' })
 }
 
 watch(
-  () => props.focusItem?.token,
-  (token) => {
-    if (!token || !props.focusItem?.name) return
-    locateCheckItem(props.focusItem.name)
+  [() => props.focusItem, () => props.report],
+  ([focus, report]) => {
+    if (!report || !focus || focus.runId !== props.runId) return
+    locateCheckItem(focus.name, focus.id)
   },
   { immediate: true },
 )
-
-watch(
-  () => checks.value.length,
-  () => {
-    if (pendingFocusName.value && checks.value.some((item) => item.item_name === pendingFocusName.value)) {
-      locateCheckItem(pendingFocusName.value)
-    }
-  },
-)
-
-function toScore(value) {
-  const score = Number(value)
-  return Number.isNaN(score) ? -1 : score
-}
 
 onBeforeUnmount(() => clearTimeout(highlightTimer))
 </script>

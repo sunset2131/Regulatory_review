@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 from typing import Any, Callable
 
@@ -11,13 +12,17 @@ from sqlalchemy.orm import Session, defer
 from config import REVIEW_MAX_QUEUED_TASKS, setting
 from db.models import ACTIVE_UPLOAD_STATUSES, ReviewRun, ReviewTask, ReviewUpload, System
 from db.transactions import begin_write
+from services.contact_service import ContactValidationError, validate_contact_selection
 from services.domain_catalog import ReviewDomainError, business_domain, category_fields, normalize_review_domain, stored_review_domain
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
 from services.system_service import normalize_system_name
+from services.review_counts import summary_warning_count, task_result
 from services.review_domain_state import run_domain_condition
+from services.review_observability import progress_snapshot
 from services.material_domain_action import validate_action
 
 
+logger = logging.getLogger(__name__)
 TASK_TYPES = {"new_full", "existing_full", "recheck"}
 ACTIVE_STATUSES = {"queued", "running"}
 TERMINAL_STATUSES = {"succeeded", "failed"}
@@ -42,6 +47,19 @@ class ReviewTaskError(Exception):
 
     def detail(self) -> dict:
         return {"code": self.code, "message": self.message, "context": self.context}
+
+
+def validated_task_contacts(db: Session, task_type: str, contacts) -> list[dict] | None:
+    """Reuse the same identity checks at upload creation and final queue insertion."""
+    if task_type != "new_full":
+        if contacts not in (None, []):
+            raise ReviewTaskError(400, "CONTACT_INVALID", "已有系统上传不允许提交负责人信息。")
+        return None
+    try:
+        return validate_contact_selection(db, contacts)
+    except ContactValidationError as exc:
+        context = {"invalid_ids": exc.invalid_ids} if exc.invalid_ids is not None else None
+        raise ReviewTaskError(exc.status_code, exc.code, str(exc), context) from exc
 
 
 def preflight_task_submission(
@@ -157,7 +175,11 @@ def create_review_task(
             requested_domain = business_domain(selected_review)
         _ensure_no_system_activity(db, system_id)
         _ensure_queue_capacity(db)
+        contacts = validated_task_contacts(db, task_type, (request_payload or {}).get("contacts"))
+        if task_type == "new_full":
+            request_payload = {"contacts": contacts}
         task = ReviewTask(
+            contacts_version=db.get(System, system_id).contacts_version if system_id is not None else None,
             task_type=task_type,
             status="queued",
             system_id=system_id,
@@ -225,8 +247,11 @@ def claim_next_task(session_factory: Callable[[], Session]) -> int | None:
             task.finished_at = None
             task.error_code = None
             task.error_message = None
+            task_id = task.id
+            queue_ms = max(0, round((task.started_at - task.created_at).total_seconds() * 1000))
             db.commit()
-            return task.id
+            logger.info("review_task_claimed task_id=%s queue_ms=%s", task_id, queue_ms)
+            return task_id
         except Exception:
             db.rollback()
             raise
@@ -239,6 +264,7 @@ def mark_task_failed(
     message: str,
 ) -> None:
     """Move an active task to failed in its own short transaction."""
+    observed = progress_snapshot(task_id)
     with session_factory() as db:
         _begin_immediate(db)
         try:
@@ -250,6 +276,8 @@ def mark_task_failed(
                 return
             if task.status not in ACTIVE_STATUSES:
                 raise RuntimeError(f"审核任务状态不可失败: {task.status}")
+            for field, value in observed.items():
+                setattr(task, field, value)
             task.status = "failed"
             task.phase = "failed"
             task.phase_label = "审核失败"
@@ -359,6 +387,7 @@ def review_task_to_dict(
     previous_review = task.previous_review_domain or (stored_review_domain(None, task.previous_domain) if task.previous_domain else None)
     requested_fields = category_fields(requested_review) if requested_review else {"domain": None, "system_type": None, "review_domain": None}
     previous_fields = category_fields(previous_review) if previous_review else {"domain": None, "system_type": None, "review_domain": None}
+    run, completed, total = task_result(task, run)
     material_action = _material_action(run, task, system)
     return {
         "id": task.id,
@@ -371,13 +400,14 @@ def review_task_to_dict(
             (system.system_alias or system.system_name) if system is not None else None
         ),
         "requested_system_name": task.requested_system_name,
+        "contact_notice": task.contact_notice,
         "material_domain_action": material_action["action"],
         "source_review_domain": task.source_review_domain,
         "source_base_run_id": task.source_base_run_id,
         "domain_switch_applied": bool(task.domain_switch_applied),
         "review_scope": "partial" if task.task_type == "recheck" else "full",
         "expected_item_count": run.total if run is not None else task.total_items,
-        "completed_item_count": (len(json.loads(run.target_item_names_json or "[]")) if task.task_type == "recheck" else run.total) if run is not None else task.completed_items,
+        "completed_item_count": completed,
         "material_domain_exists": material_action["exists"],
         "material_domain_latest_run_id": material_action["latest_run_id"],
         "base_run_id": task.base_run_id,
@@ -389,12 +419,12 @@ def review_task_to_dict(
         "previous_system_type": previous_fields["system_type"],
         "domain_changed": bool(previous_review and requested_review and previous_fields["domain"] != requested_fields["domain"]),
         "review_domain_changed": bool(previous_review and requested_review and previous_review != requested_review),
-        "review_run_id": task.review_run_id,
+        "review_run_id": run.id if run is not None else None,
         # 关联审核记录的快照字段，供前端展示轮次与成绩；未完成时为空。
         "run_no": run.run_no if run is not None else None,
         "domain_run_no": (run.domain_run_no or run.run_no) if run is not None else None,
         "average_score": run.average_score if run is not None else None,
-        "warning_count": _run_summary_value(run, "warning_count") if run is not None else None,
+        "warning_count": _run_warning_count(run) if run is not None else None,
         "review_status": run.status if run is not None else None,
         "source_file_name": task.source_file_name,
         "source_file_size": task.source_file_size,
@@ -408,8 +438,8 @@ def review_task_to_dict(
         "current_file": task.current_file,
         "completed_files": task.completed_files,
         "total_files": task.total_files,
-        "completed_items": task.completed_items,
-        "total_items": task.total_items,
+        "completed_items": completed,
+        "total_items": total,
         "last_progress_at": _iso(task.last_progress_at),
         "heartbeat_at": _iso(task.heartbeat_at),
     }
@@ -428,11 +458,15 @@ def _material_action(run: ReviewRun | None, task: ReviewTask, system: System | N
     return {"action": "update_domain" if task.base_run_id is not None else "add_domain", "exists": task.base_run_id is not None, "latest_run_id": task.base_run_id}
 
 
-def _run_summary_value(run: ReviewRun, key: str) -> int:
+def _run_warning_count(run: ReviewRun) -> int:
     try:
-        summary = json.loads(run.summary_cache_json) if run.summary_cache_json is not None else (json.loads(run.merged_report_json or "{}").get("summary") or {})
-        return int((summary or {}).get(key) or 0)
-    except (TypeError, ValueError, json.JSONDecodeError):
+        if run.summary_cache_json is not None:
+            summary = json.loads(run.summary_cache_json)
+        else:
+            report = json.loads(run.merged_report_json or "{}")
+            summary = report.get("summary") if isinstance(report, dict) else None
+        return summary_warning_count(summary)
+    except (TypeError, ValueError):
         return 0
 
 

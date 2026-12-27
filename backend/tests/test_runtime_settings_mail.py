@@ -9,7 +9,8 @@ from sqlalchemy.orm import sessionmaker
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import config
-from db.models import Base, ReviewMilestoneSummary, ReviewNotification, ReviewRun, System, SystemContact
+from db.models import Base, ReviewMilestoneSummary, ReviewNotification, ReviewRun, System
+from directory_fixture import add_linked_owner
 from services import email_service, notification_service
 from services.milestone_summary_manager import MilestoneSummaryManager, discard_pending_notifications
 from services.runtime_settings import boundary
@@ -53,7 +54,7 @@ class RuntimeSettingsMailTests(unittest.TestCase):
             db.add(system)
             db.flush()
             run = ReviewRun(
-                system_id=system.id, run_no=1, review_type="full", status="passed", result_message="",
+                system_id=system.id, notification_contacts_version=system.contacts_version, run_no=1, review_type="full", status="passed", result_message="",
                 domain="S", system_name=system.system_name, merged_report_json="{}", raw_report_json="{}",
             )
             db.add(run)
@@ -63,7 +64,7 @@ class RuntimeSettingsMailTests(unittest.TestCase):
             )
             db.add(summary)
             for position in range(contacts):
-                db.add(SystemContact(system_id=system.id, email=f"reviewer-{position}@example.test", enabled=True))
+                add_linked_owner(db, system.id, f"reviewer-{position}@example.test")
             db.flush()
             return run.id, summary.id
 
@@ -155,6 +156,136 @@ class RuntimeSettingsMailTests(unittest.TestCase):
         self.assertTrue(next_session.starttls.call_args.kwargs["context"].check_hostname)
         next_session.login.assert_called_once_with("new-user", "new-test-secret")
         self.assertEqual(next_session.send_message.call_args.args[0]["From"], "other@example.test")
+
+    def test_edit_during_pdf_render_does_not_send_to_either_address(self):
+        from services.address_book_service import read_contact, save_contact
+        from db.models import AddressBookContact
+        run_id, _ = self.queue_review()
+
+        def render_and_edit(*args, **kwargs):
+            with self.sessions() as other:
+                key = other.scalar(select(AddressBookContact.id))
+                previous = read_contact(other, key)
+                save_contact(other, {
+                    "email": "changed@example.test", "name": previous["name"], "phone": previous["phone"],
+                    "enabled": True, "version": previous["version"], "impact_version": previous["impact_version"],
+                }, contact_id=key)
+            return b"%PDF"
+
+        notification_service.build_review_pdf.side_effect = render_and_edit
+        with self.sessions() as db:
+            result = notification_service.send_review_run_notification(db, run_id)
+            self.assertEqual((result["status"], result["reason"]), ("skipped", "contacts_changed"))
+            self.assertEqual(db.scalar(select(AddressBookContact.email)), "changed@example.test")
+            self.assertEqual(db.query(ReviewNotification).count(), 0)
+        self.ssl_client.assert_not_called()
+
+    def test_owner_mutation_during_delivery_is_locked_then_history_survives_later_edit(self):
+        from services.contact_delivery_lock import lock_contact_changes
+        from services.address_book_service import read_contact, save_contact
+        from db.models import AddressBookContact
+        run_id, _ = self.queue_review()
+        observed = []
+
+        def in_flight(*args, **kwargs):
+            with self.sessions() as other:
+                observed.append(lock_contact_changes(other, [other.scalar(select(System.id))]))
+
+        with self.sessions() as db, patch.object(notification_service, "send_email", side_effect=in_flight) as sender:
+            self.assertEqual(notification_service.send_review_run_notification(db, run_id)["status"], "sent")
+            self.assertEqual(notification_service.send_review_run_notification(db, run_id)["reason"], "already_attempted")
+            self.assertEqual(sender.call_count, 1)
+        self.assertEqual(observed, [False])
+        with self.sessions() as db:
+            key = db.scalar(select(AddressBookContact.id))
+            person = read_contact(db, key)
+            save_contact(db, {
+                "email": "new-inbox@example.test", "name": person["name"], "phone": person["phone"],
+                "enabled": True, "version": person["version"], "impact_version": person["impact_version"],
+            }, contact_id=key)
+            self.assertEqual(db.scalar(select(ReviewNotification.email)), "reviewer-0@example.test")
+            self.assertEqual(notification_service.send_review_run_notification(db, run_id)["reason"], "contacts_changed")
+        self.ssl_client.assert_not_called()
+
+    def test_change_between_recipients_stops_remaining_sends(self):
+        run_id, _ = self.queue_review(contacts=2)
+        original_lock = notification_service.delivery_guard
+        calls = []
+
+        def change_before_next_recipient(db, system_id):
+            calls.append(system_id)
+            if len(calls) == 2:
+                with self.sessions.begin() as other:
+                    other.get(System, system_id).contacts_version += 1
+            return original_lock(db, system_id)
+
+        with self.sessions() as db, patch.object(notification_service, "delivery_guard", change_before_next_recipient), \
+             patch.object(notification_service, "send_email") as sender:
+            outcome = notification_service.send_review_run_notification(db, run_id)
+            self.assertEqual(outcome["reason"], "contacts_changed")
+            self.assertEqual(sender.call_count, 1)
+            self.assertEqual(sender.call_args.kwargs["to_addresses"], ["reviewer-0@example.test"])
+            self.assertEqual(db.query(ReviewNotification).count(), 1)
+
+    def test_legacy_or_unlinked_recipient_is_never_mailed(self):
+        from db.models import SystemContact
+        run_id, _ = self.queue_review(contacts=0)
+        with self.sessions.begin() as db:
+            run = db.get(ReviewRun, run_id)
+            db.add(SystemContact(system_id=run.system_id, email="legacy@example.test", enabled=True))
+        with self.sessions() as db:
+            result = notification_service.send_review_run_notification(db, run_id)
+            self.assertEqual(result["reason"], "no_enabled_contacts")
+        self.ssl_client.assert_not_called()
+
+    def test_accepted_mail_followed_by_commit_failure_is_not_dispatched_twice(self):
+        from sqlalchemy import event
+        run_id, summary_id = self.queue_review()
+        sent = []
+
+        def accept(**kwargs):
+            sent.append(kwargs["to_addresses"])
+
+        def fail_after_accept(session):
+            if sent and any(isinstance(item, ReviewNotification) and item.status == "sent"
+                            for item in session.identity_map.values()):
+                raise RuntimeError("模拟投递完成后数据库连接断开")
+
+        event.listen(self.sessions, "before_commit", fail_after_accept)
+        try:
+            with patch.object(notification_service, "send_email", side_effect=accept):
+                self.manager._dispatch_terminal_notification(summary_id)
+        finally:
+            event.remove(self.sessions, "before_commit", fail_after_accept)
+        with patch.object(notification_service, "send_email", side_effect=accept):
+            self.manager._dispatch_pending_notifications()
+            self.manager._dispatch_pending_notifications()
+        self.assertEqual(sent, [["reviewer-0@example.test"]])
+        with self.sessions() as db:
+            self.assertEqual(db.scalar(select(ReviewNotification.status)), "unknown")
+            self.assertTrue(db.get(ReviewMilestoneSummary, summary_id).notification_dispatched)
+
+    def test_partial_delivery_followed_by_busy_and_changed_group_reports_remaining_only(self):
+        from contextlib import nullcontext
+        from db.models import ReviewTask
+        run_id, _ = self.queue_review(contacts=2)
+        with self.sessions.begin() as db:
+            system_id = db.get(ReviewRun, run_id).system_id
+            db.add(ReviewTask(system_id=system_id, task_type="new_full", status="succeeded", review_run_id=run_id,
+                              source_file_name="review.zip", source_file_path="review.zip", source_file_size=5))
+        with self.sessions() as db, patch.object(notification_service, "delivery_guard", side_effect=[
+            nullcontext(True), nullcontext(False)
+        ]), patch.object(notification_service, "send_email") as sender:
+            partial = notification_service.send_review_run_notification(db, run_id)
+            self.assertEqual((partial["sent"], partial["reason"]), (1, "domain_busy"))
+            sender.assert_called_once()
+        with self.sessions.begin() as db:
+            db.get(System, system_id).contacts_version += 1
+        with self.sessions() as db:
+            self.assertEqual(notification_service.send_review_run_notification(db, run_id)["reason"], "contacts_changed")
+            self.assertIn("剩余邮件", db.scalar(select(ReviewTask.contact_notice)))
+            self.assertEqual(db.query(ReviewNotification).count(), 1)
+        self.ssl_client.assert_not_called()
 
     def test_runtime_send_failure_keeps_a_sanitized_history_record(self):
         run_id, _ = self.queue_review()

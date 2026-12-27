@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { fetchSystemReviewItems, fetchSystemReviewSummary } from '../api'
 import { readError, reviewDomainLabel } from '../lib/format'
+import { changedReview, sameReviewSnapshot } from '../lib/reviewSnapshot'
 
 // 项目里服务端分页统一用 100 条一页（与标准清单提取一致）；后端上限是 200。
 export const REVIEW_ITEM_PAGE_SIZE = 100
@@ -11,7 +12,8 @@ export const REVIEW_ITEM_PAGE_SIZE = 100
 export function useSystemReview() {
   const scope = ref('all')
   const summary = ref(null)
-  const items = ref([])
+  const loadedPage = ref(null)
+  const items = computed(() => loadedPage.value?.items || [])
   const itemsTotal = ref(0)
   const itemsOffset = ref(0)
   const itemsLimit = ref(REVIEW_ITEM_PAGE_SIZE)
@@ -21,6 +23,11 @@ export function useSystemReview() {
   const itemsLoading = ref(false)
   const summaryError = ref('')
   const itemsError = ref('')
+  const snapshotError = computed(() => {
+    if (summaryError.value) return summaryError.value
+    if (!summary.value || !loadedPage.value || summaryLoading.value || itemsLoading.value) return ''
+    return sameReviewSnapshot(summary.value, loadedPage.value) ? '' : changedReview
+  })
 
   let summaryRequest = 0
   let itemsRequest = 0
@@ -42,6 +49,7 @@ export function useSystemReview() {
     const controller = new AbortController()
     summaryController = controller
     summaryLoading.value = true
+    summary.value = null
     summaryError.value = ''
     const requestedScope = scope.value
     try {
@@ -61,7 +69,7 @@ export function useSystemReview() {
   // items 只包含各域最新轮次的检查项；total 是按状态过滤后的条数。
   async function loadItems(systemId) {
     if (!systemId) {
-      items.value = []
+      loadedPage.value = null
       itemsTotal.value = 0
       return null
     }
@@ -70,6 +78,7 @@ export function useSystemReview() {
     const controller = new AbortController()
     itemsController = controller
     itemsLoading.value = true
+    loadedPage.value = null
     itemsError.value = ''
     const requestedScope = scope.value
     const requestedStatus = itemsStatus.value
@@ -79,10 +88,14 @@ export function useSystemReview() {
     try {
       const data = await fetchSystemReviewItems(systemId, params, controller.signal)
       if (request !== itemsRequest || scope.value !== requestedScope || itemsStatus.value !== requestedStatus) return null
-      items.value = data.items || []
       itemsTotal.value = Number(data.total || 0)
-      itemsOffset.value = Number(data.offset ?? offset)
       itemsLimit.value = Number(data.limit || itemsLimit.value)
+      if (offset > 0 && offset >= itemsTotal.value) {
+        itemsOffset.value = (pageCount.value - 1) * itemsLimit.value
+        return loadItems(systemId)
+      }
+      loadedPage.value = data
+      itemsOffset.value = Number(data.offset ?? offset)
       return data
     } catch (error) {
       if (request !== itemsRequest || controller.signal.aborted) return null
@@ -108,9 +121,11 @@ export function useSystemReview() {
     await loadItems(systemId)
   }
 
-  async function goToPage(systemId, index) {
-    const target = Math.min(Math.max(index, 0), pageCount.value - 1)
-    itemsOffset.value = target * itemsLimit.value
+  async function goToPage(systemId, index, size = itemsLimit.value) {
+    if (!Number.isInteger(index) || ![10, 20, 50, 100].includes(size)) return
+    itemsLimit.value = size
+    const target = Math.min(Math.max(index, 1), pageCount.value)
+    itemsOffset.value = (target - 1) * itemsLimit.value
     await loadItems(systemId)
   }
 
@@ -119,8 +134,8 @@ export function useSystemReview() {
     if (value && scope.value !== value) scope.value = value
   }
 
-  async function reload(systemId) {
-    itemsOffset.value = 0
+  async function reload(systemId, { keepPage = false } = {}) {
+    if (!keepPage) itemsOffset.value = 0
     await Promise.all([loadSummary(systemId), loadItems(systemId)])
   }
 
@@ -131,10 +146,12 @@ export function useSystemReview() {
     itemsController?.abort()
     summaryLoading.value = false
     itemsLoading.value = false
+    summaryError.value = ''
+    itemsError.value = ''
     // 换系统时范围回到「全部域」：新系统未必有上一个系统选中的材料域。
     scope.value = 'all'
     summary.value = null
-    items.value = []
+    loadedPage.value = null
     itemsTotal.value = 0
     itemsOffset.value = 0
     itemsStatus.value = ''
@@ -145,7 +162,8 @@ export function useSystemReview() {
   return {
     scope, scopeLabel, summary, domains,
     items, itemsTotal, itemsOffset, itemsLimit, itemsStatus,
-    itemsLoading, itemsError, summaryLoading, summaryError,
+    itemsLoading: computed(() => itemsLoading.value || summaryLoading.value),
+    itemsError, summaryLoading, summaryError: snapshotError,
     pageIndex, pageCount,
     loadSummary, loadItems, setScope, syncScope, setItemStatus, goToPage, reload, clear,
   }

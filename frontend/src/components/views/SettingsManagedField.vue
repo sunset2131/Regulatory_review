@@ -13,10 +13,10 @@
         <span class="sr-only">只读</span>
       </span>
       <span class="settings-managed-field__label">{{ field.label || field.key }}</span>
-      <span v-if="sourceLabel" class="settings-managed-tag">
+      <Badge v-if="sourceLabel" variant="outline" class="bg-card text-muted-foreground">
         <span class="settings-managed-tag__prefix">来源</span>{{ sourceLabel }}
-      </span>
-      <span v-if="statusText" class="settings-managed-tag settings-managed-tag--warn">{{ statusText }}</span>
+      </Badge>
+      <Badge v-if="statusText" variant="warn">{{ statusText }}</Badge>
     </div>
 
     <p class="settings-managed-field__value" :class="{ 'is-muted': valueMuted, 'is-mono': valueMono }">
@@ -24,7 +24,7 @@
     </p>
 
     <p class="settings-managed-field__meta">
-      <code class="font-mono text-[11px] text-slate-400 [overflow-wrap:anywhere]">{{ field.key }}</code>
+      <code class="font-mono text-xs text-slate-400 [overflow-wrap:anywhere]">{{ field.key }}</code>
       <span v-if="valueNote"> · {{ valueNote }}</span>
     </p>
   </div>
@@ -33,6 +33,7 @@
 <script setup>
 import { computed } from 'vue'
 import { Lock } from 'lucide-vue-next'
+import { Badge } from '@/components/ui/badge'
 import {
   settingsFieldManagedBy, settingsFieldStatusLabel, settingsManagedByLabel,
 } from '../../composables/useSettings'
@@ -84,49 +85,49 @@ const valueMuted = computed(() => (
   gap: 5px;
   min-width: 0;
   padding: 9px 11px;
-  border-radius: 10px;
-  border: 1px solid rgba(226, 232, 240, 0.95);
-  background: #f8fafc;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-hair);
+  background: var(--color-canvas);
   scroll-margin: 24px;
 }
 
 .settings-managed-field:focus {
-  border-color: #bfdbfe;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
-  outline: none;
+  border-color: var(--color-primary-border);
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
 }
 
 .settings-managed-field__label {
   min-width: 0;
-  font-size: 13px;
+  font-size: 0.875rem;
   font-weight: 600;
   line-height: 1.45;
-  color: #334155;
+  color: var(--color-ink-soft);
   overflow-wrap: anywhere;
 }
 
 .settings-managed-field__value {
-  font-size: 13px;
+  font-size: 0.875rem;
   font-weight: 600;
   line-height: 1.5;
-  color: #0f172a;
+  color: var(--color-ink);
   overflow-wrap: anywhere;
 }
 
 .settings-managed-field__value.is-muted {
   font-weight: 500;
-  color: #64748b;
+  color: var(--color-muted);
 }
 
 .settings-managed-field__value.is-mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .settings-managed-field__meta {
-  font-size: 11.5px;
+  font-size: 0.75rem;
   line-height: 1.5;
-  color: #94a3b8;
+  color: var(--color-faint);
   overflow-wrap: anywhere;
 }
 
@@ -138,35 +139,13 @@ const valueMuted = computed(() => (
   height: 18px;
   flex-shrink: 0;
   border-radius: 9999px;
-  background: #f1f5f9;
-  border: 1px solid rgba(226, 232, 240, 0.95);
-  color: #64748b;
-}
-
-.settings-managed-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 19px;
-  padding: 0 7px;
-  border-radius: 9999px;
-  border: 1px solid rgba(226, 232, 240, 0.9);
-  background: #ffffff;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1;
-  color: #64748b;
-  white-space: nowrap;
+  background: var(--color-hover);
+  border: 1px solid var(--color-hair);
+  color: var(--color-muted);
 }
 
 .settings-managed-tag__prefix {
-  color: #94a3b8;
-}
-
-.settings-managed-tag--warn {
-  border-color: #fde68a;
-  background: #fffbeb;
-  color: #b45309;
+  color: var(--color-faint);
 }
 
 @media (max-width: 767px) {

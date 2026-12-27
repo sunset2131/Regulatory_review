@@ -1,108 +1,101 @@
 <template>
-  <section
-    class="group card card-hover relative flex flex-col overflow-hidden p-5"
-    :class="clickable ? 'cursor-pointer transition-all duration-150 hover:border-blue-200/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40' : ''"
-    :role="clickable ? 'button' : undefined"
-    :tabindex="clickable ? 0 : undefined"
-    @click="onClick"
-    @keydown.enter.prevent="onClick"
-    @keydown.space.prevent="onClick"
+  <Button
+    variant="panel" size="block" class="metric gap-2"
+    :title="hint" :disabled="disabled" :data-tone="tone"
   >
-    <!-- 浅柔光晕点缀，增强毛玻璃质感 -->
-    <div
-      class="pointer-events-none absolute -top-8 -right-8 h-24 w-24 rounded-full opacity-35 blur-xl transition-opacity group-hover:opacity-60"
-      :class="ambientGlow"
-    />
-
-    <div class="relative z-10 flex items-start justify-between gap-3">
-      <div class="flex items-center gap-3">
-        <IconChip :icon="icon" :tone="tone" size="md" />
-        <div class="min-w-0">
-          <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">{{ title }}</p>
-          <p v-if="caption" class="truncate text-[0.72rem] text-slate-400">{{ caption }}</p>
-        </div>
-      </div>
-      <span v-if="badge" :class="['badge', toneClass(badgeTone)]">{{ badge }}</span>
-    </div>
-
-    <div class="relative z-10 mt-4 flex items-baseline justify-between gap-3">
-      <p class="num text-3xl font-bold tracking-tight text-slate-900">
-        {{ value }}<span v-if="unit" class="ml-1 text-sm font-normal text-slate-400">{{ unit }}</span>
-      </p>
-      <span v-if="trendText" class="text-xs font-semibold" :class="trendUp ? 'text-emerald-600' : 'text-rose-600'">
-        {{ trendText }}
+    <span class="metric-heading flex min-w-0 items-center gap-3">
+      <IconChip :icon="icon" :tone="tone" class="metric-icon" />
+      <span class="min-w-0">
+        <span class="metric-title block text-sm font-semibold text-secondary-foreground">{{ title }}</span>
+        <span class="metric-caption block text-xs font-normal">{{ caption }}</span>
       </span>
-    </div>
-
-    <div v-if="hint || clickable" class="relative z-10 mt-2 flex items-center justify-between gap-2 text-xs">
-      <p v-if="hint" class="truncate text-slate-500">{{ hint }}</p>
-      <span v-else />
-      <span
-        v-if="clickable"
-        class="inline-flex shrink-0 items-center gap-0.5 font-medium text-slate-400 transition-colors group-hover:text-blue-600"
-      >
-        <span>{{ actionHint }}</span>
-        <ChevronRight class="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
-      </span>
-    </div>
-
-    <div v-if="points.length >= 2" class="relative z-10 mt-3.5 h-10">
-      <Sparkline :points="points" :color="sparkColor" />
-    </div>
-  </section>
+      <Badge v-if="badge && !disabled" :variant="tone" class="metric-badge num ml-auto self-start rounded-full">
+        <span v-if="badgeLabel" class="sr-only">{{ badgeLabel }}</span>{{ badge }}
+      </Badge>
+    </span>
+    <span class="metric-value flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+      <span class="num metric-number font-bold leading-tight">{{ value }}</span>
+      <span v-if="value !== '—'" class="metric-unit text-sm font-normal">{{ unit }}</span>
+    </span>
+    <span class="metric-foot flex min-w-0 flex-wrap items-center justify-between gap-1 text-xs font-normal">
+      <span v-if="disabled">等待系统数据</span>
+      <template v-else>
+        <span v-if="badgeLabel && badge" class="metric-compact-rate">{{ badgeLabel }} {{ badge }}</span>
+        <span :class="{ 'metric-rate-note': badgeLabel && badge }"><slot /></span>
+        <span class="metric-action inline-flex shrink-0 items-center gap-0.5 font-medium">
+          {{ action }} <ChevronRight data-icon="inline-end" aria-hidden="true" />
+        </span>
+      </template>
+    </span>
+  </Button>
 </template>
 
 <script setup>
-import { computed } from 'vue'
 import { ChevronRight } from 'lucide-vue-next'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import IconChip from './IconChip.vue'
-import Sparkline from './Sparkline.vue'
-import { toneClass } from '../../lib/format'
 
-const props = defineProps({
+defineProps({
   title: { type: String, required: true },
-  caption: { type: String, default: '' },
-  value: { type: [String, Number], default: '—' },
-  unit: { type: String, default: '' },
-  hint: { type: String, default: '' },
-  icon: { type: [Object, Function], default: null },
-  tone: { type: String, default: 'primary' },
-  badge: { type: String, default: '' },
-  badgeTone: { type: String, default: 'neutral' },
-  trendText: { type: String, default: '' },
-  trendUp: { type: Boolean, default: true },
-  clickable: { type: Boolean, default: false },
-  actionHint: { type: String, default: '查看列表' },
-  // [{ label, value, display }]
-  points: { type: Array, default: () => [] },
-})
-
-const emit = defineEmits(['click'])
-
-function onClick() {
-  if (!props.clickable) return
-  emit('click')
-}
-
-const sparkColors = {
-  primary: 'var(--color-primary)',
-  ok: 'var(--color-ok)',
-  warn: 'var(--color-warn)',
-  bad: 'var(--color-bad)',
-  info: 'var(--color-info)',
-  violet: 'var(--color-violet)',
-}
-const sparkColor = computed(() => sparkColors[props.tone] || 'var(--color-primary)')
-
-const ambientGlow = computed(() => {
-  const map = {
-    primary: 'bg-blue-300/30',
-    ok: 'bg-emerald-300/30',
-    warn: 'bg-amber-300/30',
-    bad: 'bg-rose-300/30',
-    violet: 'bg-purple-300/30',
-    info: 'bg-sky-300/30',
-  }
-  return map[props.tone] || 'bg-slate-200/30'
+  caption: String,
+  value: { type: [Number, String], required: true },
+  unit: { type: String, required: true },
+  hint: String,
+  action: { type: String, required: true },
+  badge: String,
+  badgeLabel: String,
+  icon: [Object, Function],
+  tone: { type: String, default: 'neutral' },
+  disabled: Boolean,
 })
 </script>
+
+<style scoped>
+.metric {
+  container-type: inline-size;
+  padding: 1.125rem 1.25rem;
+  overflow-wrap: anywhere;
+  background-image: radial-gradient(ellipse 7rem 6rem at 100% 0, var(--metric-tint, transparent), transparent);
+}
+.metric[data-tone="info"] { --metric-tint: var(--color-info-soft); }
+.metric[data-tone="ok"] { --metric-tint: var(--color-ok-soft); }
+.metric[data-tone="bad"] { --metric-tint: var(--color-bad-soft); }
+.metric[data-tone="violet"] { --metric-tint: var(--color-violet-soft); }
+.metric-icon, .metric-badge { border: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
+.metric-icon { border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+.metric-value { margin-top: 0.5rem; }
+.metric-number { font-size: 2rem; letter-spacing: -0.025em; }
+.metric-caption, .metric-unit, .metric-action { color: var(--color-faint); }
+.metric-foot { margin-top: auto; color: var(--color-muted); }
+.metric-action :deep(svg) { width: 0.875rem; height: 0.875rem; }
+.metric:is(:hover, :focus-visible):enabled .metric-action { color: var(--color-primary-dark); }
+.metric-compact-rate { display: none; }
+
+@container (max-width: 68rem) {
+  .metric { padding: 1rem; }
+}
+@container (max-width: 13rem) {
+  .metric-heading { gap: 0.5rem; }
+  .metric-icon { width: 2.125rem; height: 2.125rem; }
+  .metric-badge { padding-inline: 0.375rem; }
+}
+@container (max-width: 26rem) {
+  .metric { gap: 0.375rem; padding: 0.75rem; }
+}
+@container (max-width: 11.5rem) {
+  .metric-caption, .metric-badge, .metric-rate-note { display: none; }
+  .metric-compact-rate { display: inline; }
+  .metric-icon { width: 1.75rem; height: 1.75rem; border-radius: var(--radius-ctl); }
+  .metric-number { font-size: 1.625rem; }
+  .metric-unit { font-size: 0.75rem; }
+  .metric-value { margin-top: 0; }
+  .metric-foot { flex-direction: column; align-items: flex-start; flex-grow: 1; text-wrap: balance; }
+  .metric-action { margin-top: auto; }
+}
+@container (max-width: 6rem) {
+  .metric-heading { gap: 0.25rem; }
+  .metric-title { font-size: 0.8125rem; }
+  .metric-icon { width: 1.5rem; height: 1.5rem; }
+}
+</style>

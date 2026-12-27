@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import integration_router
 from auth_router import AuthenticationMiddleware
-from db.models import Base, ReviewItem, ReviewRun, System
+from db.models import Base, ReviewItem, ReviewManualConfirmation, ReviewRun, System
 from integration_router import _visible_table, router
 
 
@@ -116,6 +116,22 @@ class ReviewIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(detail.status_code, 200, detail.text)
         self.assertNotIn("source_file_name", detail.text)
+
+    def test_internal_confirmation_is_not_exposed_on_external_system_routes(self):
+        ReviewManualConfirmation.__table__.create(self.engine)
+        with self.sessions.begin() as db:
+            db.get(ReviewRun, self.run_id).review_type = "force_pass"
+            db.add(ReviewManualConfirmation(review_run_id=self.run_id, username="internal_actor", reason="internal-note"))
+        root = "/api/integration/v1/systems"
+        paths = ("/review-summary", "/review-runs", f"/review-runs/{self.run_id}", f"/review-runs/{self.run_id}/items")
+        for path in [root, *(f"{root}/{self.system_id}/domains/B" + path for path in paths)]:
+            response = self.client.get(path, headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("internal_actor", response.text)
+            self.assertNotIn("internal-note", response.text)
+            for private in ("domain_summaries", "active_task", "latest_task", "latest_tasks_by_domain", "contacts_version",
+                            "contact_notice", "address_book_contact_id", "notification_contacts_version"):
+                self.assertNotIn(f'"{private}"', response.text)
 
     def test_credentials_cannot_cross_system_domain_or_write(self):
         cross_system = self.client.get(

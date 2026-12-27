@@ -90,7 +90,7 @@ flowchart TD
 | `review_uploads`、`review_tasks` | 上传会话、任务状态、进度及错误 |
 | `workbook_extractions`、`k8s_workbook_extractions` | 按轮次保存的标准清单快照、比较及摘要状态 |
 | `review_milestone_summaries` | 每轮交维进度说明及生成状态 |
-| `address_book_contacts`、`system_contacts` | 可复用负责人及系统负责人 |
+| `address_book_contacts`、`system_contacts`、`system_contact_conversions` | 名单、系统级关联与通知开关、历史核对前记录及撤回信息 |
 | `review_notifications` | 审核通知发送记录 |
 | `data/ai_review.db` | 默认数据库文件位置 |
 | `uploads/`、`outputs/` | 原始压缩包、输出文件及日志等，位置可配置 |
@@ -461,7 +461,7 @@ ZIP 接收阶段首先依据元数据快速校验，不在这个阶段全量解�
 
 ### 65. 邮件现在会不会发送？
 
-审核结果邮件由 `NOTIFICATION_ENABLED` 和 SMTP 配置控制，默认关闭，面向启用的系统负责人发送审核结果、报告及进度信息。通知记录仍在数据库，工作台不展示发送成功或失败确认。确认交维邮件编辑发送功能当前关闭，与审核结果邮件不是同一个功能。
+审核结果邮件由 `NOTIFICATION_ENABLED` 和 SMTP 配置控制，默认关闭，仅向有效名单中已关联且开启邮件的系统负责人发送审核结果、报告及进度信息。旧文本待核对期间暂停收信。审核或发信期间关系变动时会停止本轮后续投递，在任务内提醒核对。通知记录仍在数据库，工作台不展示发送成功或失败确认。确认交维邮件编辑发送功能当前关闭，与审核结果邮件不是同一个功能。
 
 ### 66. 迁移和增量升级应注意什么？
 

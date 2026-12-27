@@ -1,16 +1,16 @@
 <template>
-  <div class="flex flex-col items-center justify-center gap-3 rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 px-6 py-10 text-center backdrop-blur-xs">
-    <IconChip :icon="icon" tone="neutral" size="lg" />
-    <div>
-      <p class="text-sm font-semibold text-slate-800">{{ title }}</p>
-      <p v-if="hint" class="mx-auto mt-1 max-w-md text-xs leading-5 text-slate-500">{{ hint }}</p>
-    </div>
-    <slot />
-  </div>
+  <Empty class="px-4 py-8">
+    <EmptyHeader>
+      <EmptyMedia v-if="icon" variant="icon"><component :is="icon" aria-hidden="true" /></EmptyMedia>
+      <EmptyTitle>{{ title }}</EmptyTitle>
+      <EmptyDescription v-if="hint">{{ hint }}</EmptyDescription>
+    </EmptyHeader>
+    <EmptyContent v-if="$slots.default"><slot /></EmptyContent>
+  </Empty>
 </template>
 
 <script setup>
-import IconChip from './IconChip.vue'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 
 defineProps({
   icon: { type: [Object, Function], default: null },

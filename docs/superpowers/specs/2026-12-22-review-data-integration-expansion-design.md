@@ -2,7 +2,7 @@
 
 2026-12-22 · 实施方案 · 基于 main 的 bf67b4b
 
-[详细接口表](../../review-data-integration-expanded-api-table.md)列出请求、字段和示例。[现行接口表](../../review-data-integration-api-table.md)中的 8 个 GET 入口继续使用。
+[对外只读接口文档](../../review-data-integration-api-table.md)统一列出 15 个 GET 接口。本文中的 01–07 是设计阶段的明细接口编号，依次对应对外文档的 09–15。原 8 个基础接口继续使用。
 
 ### 设计审查结论
 

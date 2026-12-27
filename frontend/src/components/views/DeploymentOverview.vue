@@ -8,10 +8,10 @@
             <ServerCog :size="16" />
           </div>
           <div class="min-w-0">
-            <h2 id="settings-deployment-mode-title" class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[#0f172a]">
+            <h2 id="settings-deployment-mode-title" class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[color:var(--color-ink)]">
               {{ mode ? '部署方式' : '部署与生效方式' }}
             </h2>
-            <p class="mt-0.5 text-[12px] leading-relaxed text-[#64748b]">
+            <p class="mt-0.5 text-xs leading-relaxed text-[color:var(--color-muted)]">
               {{ mode ? '后端标识当前部署形态，决定哪些参数由容器或镜像维护。' : '后端未返回部署标识，按旧接口展示可编辑字段。' }}
             </p>
           </div>
@@ -24,7 +24,7 @@
         </span>
       </header>
 
-      <div class="space-y-2 text-[12.5px] leading-relaxed text-[#475569]">
+      <div class="space-y-2 text-[12.5px] leading-relaxed text-[color:var(--color-muted)]">
         <template v-if="mode === 'compose'">
           <p>
             使用项目自带的 Compose 编排后端、前端与文档服务。网页只写入后端容器的
@@ -79,10 +79,10 @@
             <Boxes :size="16" />
           </div>
           <div class="min-w-0">
-            <h2 id="settings-managed-title" class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[#0f172a]">
+            <h2 id="settings-managed-title" class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[color:var(--color-ink)]">
               容器托管参数
             </h2>
-            <p class="mt-0.5 text-[12px] leading-relaxed text-[#64748b]">
+            <p class="mt-0.5 text-xs leading-relaxed text-[color:var(--color-muted)]">
               这些参数只能在部署端修改。请根据每组说明更新对应容器或镜像。
             </p>
           </div>
@@ -98,10 +98,10 @@
       >
         <div class="flex min-w-0 flex-wrap items-center gap-1.5">
           <component :is="managed.icon" :size="14" class="shrink-0 text-slate-500" />
-          <h3 class="text-[13.5px] font-semibold text-[#334155]">{{ managed.label }}</h3>
+          <h3 class="text-[13.5px] font-semibold text-[color:var(--color-ink-soft)]">{{ managed.label }}</h3>
           <span class="deployment-count">{{ managed.fields.length }}</span>
         </div>
-        <p class="mt-1 text-[12px] leading-relaxed text-[#64748b]">{{ managed.description }}</p>
+        <p class="mt-1 text-xs leading-relaxed text-[color:var(--color-muted)]">{{ managed.description }}</p>
         <div class="mt-2.5 grid grid-cols-1 gap-2.5 md:grid-cols-2">
           <SettingsManagedField
             v-for="field in managed.fields"
@@ -199,9 +199,9 @@ function managedDescription(key) {
   height: 32px;
   flex-shrink: 0;
   border-radius: 8px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #2563eb;
+  background: var(--color-primary-soft);
+  border: 1px solid var(--color-primary-border);
+  color: var(--color-primary);
 }
 
 .deployment-pill {
@@ -210,28 +210,28 @@ function managedDescription(key) {
   height: 22px;
   padding: 0 9px;
   border-radius: 9999px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   white-space: nowrap;
 }
 
 .deployment-pill--mode {
-  background: #eff6ff;
-  color: #2563eb;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 .deployment-pill--muted {
-  background: #f1f5f9;
-  color: #64748b;
+  background: var(--color-hover);
+  color: var(--color-muted);
 }
 
 .deployment-code {
   border-radius: 4px;
-  background: #f1f5f9;
+  background: var(--color-hover);
   padding: 1px 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
-  color: #334155;
+  color: var(--color-ink-soft);
   overflow-wrap: anywhere;
 }
 
@@ -240,9 +240,9 @@ function managedDescription(key) {
   border-radius: 8px;
   border: 1px dashed rgba(226, 232, 240, 0.95);
   background: rgba(248, 250, 252, 0.6);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.55;
-  color: #64748b;
+  color: var(--color-muted);
 }
 
 .deployment-managed-group {
@@ -263,10 +263,10 @@ function managedDescription(key) {
   justify-content: center;
   padding: 0 6px;
   border-radius: 9999px;
-  background: #f1f5f9;
-  font-size: 11px;
+  background: var(--color-hover);
+  font-size: 0.75rem;
   font-weight: 600;
-  color: #64748b;
+  color: var(--color-muted);
 }
 
 @media (max-width: 767px) {

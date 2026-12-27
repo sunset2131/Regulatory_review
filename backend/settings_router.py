@@ -170,7 +170,7 @@ async def _run_document_probe(group, payload, client, runtime, request):
 
 def _run_probe(group, payload, client, runtime):
     with _probe_slot(client):
-        values = runtime.probe_values(group, payload.get("mode", "saved"), payload.get("changes"))
+        values = runtime.probe_values(group, payload.get("mode", "saved"), payload.get("changes"), versions=payload)
         recipient = payload.get("recipient")
         if recipient is not None and (not isinstance(recipient, str) or len(recipient) > 320):
             raise SettingsError("测试收件地址无效。")

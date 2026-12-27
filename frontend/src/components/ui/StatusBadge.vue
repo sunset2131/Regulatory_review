@@ -1,14 +1,15 @@
 <template>
-  <span :class="['badge inline-flex items-center gap-1.5', fixed ? 'w-[4.85rem] justify-center px-0' : '', toneClass(tone)]">
-    <component :is="icon" v-if="icon" :size="12" :stroke-width="2.4" :class="spin && 'animate-spin'" />
-    <span>{{ text }}</span>
-  </span>
+  <Badge :variant="meta.tone" :class="fixed ? 'min-w-[4.85rem]' : ''">
+    <component :is="icon" v-if="icon" data-icon="inline-start" :stroke-width="2.4" aria-hidden="true" />
+    <span>{{ meta.text }}</span>
+  </Badge>
 </template>
 
 <script setup>
 import { computed } from 'vue'
-import { CircleAlert, CircleCheck, CircleX, Clock3, LoaderCircle } from 'lucide-vue-next'
-import { levelMeta, priorityMeta, statusMeta, toneClass } from '../../lib/format'
+import { CircleAlert, CircleCheck, CircleX, Clock3 } from 'lucide-vue-next'
+import { levelMeta, priorityMeta, statusMeta } from '../../lib/format'
+import { Badge } from '@/components/ui/badge'
 
 const props = defineProps({
   status: { type: String, default: '' },
@@ -23,18 +24,12 @@ const meta = computed(() => {
   return statusMeta(props.value || props.status)
 })
 
-const tone = computed(() => meta.value.tone)
-const text = computed(() => meta.value.text)
-
 const icon = computed(() => {
   const key = props.value || props.status
   if (key === 'passed' || key === 'succeeded') return CircleCheck
   if (key === 'failed') return CircleX
   if (key === 'warning') return CircleAlert
-  if (key === 'running' || key === 'reviewing') return LoaderCircle
-  if (key === 'queued') return Clock3
+  if (['running', 'reviewing', 'queued'].includes(key)) return Clock3
   return null
 })
-
-const spin = computed(() => ['running', 'reviewing'].includes(props.value || props.status))
 </script>

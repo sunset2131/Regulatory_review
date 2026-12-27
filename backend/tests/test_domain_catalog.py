@@ -63,12 +63,14 @@ class ExplicitIdentityPersistenceTest(unittest.TestCase):
         self.temp.cleanup()
 
     def persist(self, name, category, system_id=None, base_run_id=None):
+        from directory_fixture import directory_selection
+        contacts = directory_selection(self.Session) if not system_id else []
         task_type = "existing_full" if system_id else "new_full"
         with self.Session() as db:
             task = ReviewTask(task_type=task_type, status="running", system_id=system_id, base_run_id=base_run_id, requested_system_name=name if not system_id else None, requested_domain=category_fields(category)["domain"], requested_review_domain=category, source_file_name="same.zip", source_file_path="same.zip", source_file_size=3)
             db.add(task)
             db.commit()
-            task_input = TaskInput(task.id, task_type, system_id, base_run_id, "same.zip", 3, Path("same.zip"), {"contacts": [{"email": "owner@example.com"}]}, requested_domain=task.requested_domain, requested_review_domain=category, requested_system_name=task.requested_system_name)
+            task_input = TaskInput(task.id, task_type, system_id, base_run_id, "same.zip", 3, Path("same.zip"), {"contacts": contacts}, requested_domain=task.requested_domain, requested_review_domain=category, requested_system_name=task.requested_system_name)
         result = {"report": {"system_name": "ZIP目录识别名", "domain": "BM", "summary": {"total": 1, "passed": 0, "failed": 1}, "check_results": [{"item_name": "资产", "pass": False, "score": 50}]}, "extractions": {}}
         return _persist_result(self.Session, task_input, result)
 

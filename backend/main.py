@@ -48,9 +48,9 @@ from services.report_export import (
 from services.xlsx_report import build_review_xlsx
 from services.material_privacy import redact_material_report
 from services.contact_service import (
-    ContactValidationError,
     list_system_contacts,
     replace_system_contacts,
+    restore_legacy_contacts,
 )
 from services.force_pass_service import ForcePassError, force_pass_system
 from services.review_store import (
@@ -71,7 +71,7 @@ from services.source_evidence import (
     resolve_markdown,
 )
 from services.system_service import SystemAliasValidationError
-from services.domain_catalog import ReviewDomainError, category_fields, stored_review_domain
+from services.domain_catalog import REVIEW_DOMAINS, ReviewDomainError, category_fields, stored_review_domain
 from services.review_task_manager import ReviewTaskManager
 from services.milestone_summary_manager import MilestoneSummaryManager
 from services.workbook_summary_manager import WorkbookSummaryManager
@@ -81,7 +81,10 @@ from services.review_task_service import recover_interrupted_tasks
 from services.review_upload_service import recover_interrupted_uploads
 from services.upload_expiry import cleanup_terminal_upload_archives, expire_uploads
 from review_task_router import cleanup_stale_review_uploads, router as review_task_router
-from address_book_router import router as address_book_router
+from address_book_router import (
+    CONTACT_ERRORS, RESTORE_BODY, SYSTEM_CONTACT_BODY, contact_payload, execute_contact_request,
+    router as address_book_router,
+)
 from workbook_extraction_router import router as workbook_extraction_router
 from material_template_router import router as material_template_router
 import asset_ledger_router
@@ -94,7 +97,7 @@ from asset_handoff_router import router as asset_handoff_router
 from services.runtime_settings.runtime import SettingsRuntime
 from services.process_control import InstanceLock, start_process_runtime, stop_owned_processes
 from services.request_runtime import RequestRuntimeMiddleware, run_heavy
-from services.review_observability import configure_logging
+from services.review_observability import configure_logging, report_rendering
 
 # 日志配置
 logging.basicConfig(
@@ -343,61 +346,116 @@ def update_system_display_alias(system_id: int, payload: dict):
     return system
 
 
-@app.post("/api/systems/{system_id}/force-pass")
-async def force_pass_system_review(system_id: int, request: Request, review_domain: str | None = Query(default=None)):
-    return await run_heavy(_force_pass_system_response, system_id, review_domain)
+async def _confirmation_reason(request: Request) -> str | None:
+    """Older clients send no body. A supplied decision must be explicit and unambiguous."""
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > 8192:
+            raise HTTPException(413, detail="人工确认请求内容过长。")
+        content.extend(chunk)
+    if not content:
+        return None
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(415, detail="请用 JSON 提交人工确认说明。")
+
+    def unique_fields(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+
+    try:
+        payload = json.loads(content.decode("utf-8"), object_pairs_hook=unique_fields)
+    except (ValueError, RecursionError):
+        raise HTTPException(400, detail="请提交有效的人工确认说明。") from None
+    if not isinstance(payload, dict) or set(payload) != {"reason"} or not isinstance(payload["reason"], str):
+        raise HTTPException(400, detail="人工确认请求体只能包含字符串字段 reason。")
+    return payload["reason"]
 
 
-def _force_pass_system_response(system_id: int, review_domain: str | None = None):
-    return JSONResponse(_force_pass_system_review(system_id, review_domain), headers={"Cache-Control": "no-store"})
+@app.post("/api/systems/{system_id}/force-pass", openapi_extra={
+    "parameters": [
+        {"name": "review_domain", "in": "query", "required": True, "schema": {"type": "string", "enum": sorted(REVIEW_DOMAINS)}},
+        {"name": "base_run_id", "in": "query", "required": True, "schema": {"type": "integer", "minimum": 1}},
+    ],
+    "requestBody": {
+        "required": False, "description": "旧客户端可省略请求体。提供说明时会去除首尾空白。",
+        "content": {"application/json": {"schema": {
+            "type": "object", "required": ["reason"], "additionalProperties": False,
+            "properties": {"reason": {"type": "string", "minLength": 1, "maxLength": 500}},
+        }}},
+    },
+})
+async def force_pass_system_review(system_id: int, request: Request):
+    """人工确认当前材料域的指定轮次。旧页面或重复参数均不能隐式选择基准。"""
+    domains = request.query_params.getlist("review_domain")
+    base_ids = request.query_params.getlist("base_run_id")
+    if len(domains) != 1 or len(base_ids) != 1 or len(request.query_params) != 2:
+        raise HTTPException(400, detail="人工确认须指定一个材料域和一个基准轮次，请刷新页面后重新确认。")
+    raw_id = base_ids[0]
+    base_run_id = int(raw_id) if raw_id.isascii() and raw_id.isdecimal() and len(raw_id) <= 19 else 0
+    if base_run_id <= 0:
+        raise HTTPException(400, detail="基准轮次 ID 必须为正整数，请刷新后重新确认。")
+    reason = await _confirmation_reason(request)
+    username = request.state.auth_session.username
+    return await run_heavy(_force_pass_system_response, system_id, domains[0], base_run_id, username, reason)
 
 
-def _force_pass_system_review(system_id: int, review_domain: str | None = None):
+def _force_pass_system_response(system_id: int, review_domain: str, base_run_id: int, username: str, reason: str | None):
+    result = _force_pass_system_review(system_id, review_domain, base_run_id, username, reason)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+def _force_pass_system_review(system_id: int, review_domain: str, base_run_id: int, username: str, reason: str | None):
     """Mark the latest failed review as passed and notify enabled contacts."""
     try:
         with SessionLocal() as db:
-            result = force_pass_system(db, system_id, review_domain)
+            result = force_pass_system(db, system_id, review_domain, base_run_id, username=username, reason=reason)
     except ForcePassError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
     except ReviewDomainError:
         raise
-    except Exception as e:
-        logger.exception("人工确认通过失败: system_id=%s", system_id)
-        raise HTTPException(status_code=500, detail=f"人工确认通过失败: {str(e)}")
+    except Exception as exc:
+        # SQL errors can include the private decision text and account name.
+        logger.error("人工确认通过失败: system_id=%s error_type=%s", system_id, type(exc).__name__)
+        raise HTTPException(status_code=500, detail="人工确认通过失败，请刷新后检查最新轮次。") from None
 
     result["message"] = "已人工确认通过。"
     return result
 
 
-@app.get("/api/systems/{system_id}/contacts")
+def _system_contact_response(session_factory, operation, system_id, **kwargs):
+    result = execute_contact_request(session_factory, operation, system_id, **kwargs)
+    if result is None:
+        raise HTTPException(404, detail={"code": "SYSTEM_NOT_FOUND", "message": "系统不存在。"})
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/systems/{system_id}/contacts", responses=CONTACT_ERRORS)
 def get_system_contacts(system_id: int):
-    """获取某个系统的负责人列表。"""
-    with read_sessions(SessionLocal)() as db:
-        items = list_system_contacts(db, system_id)
-    if items is None:
-        raise HTTPException(status_code=404, detail="系统不存在")
-    return {"items": items}
+    """获取负责人组、历史核对信息及当前版本。"""
+    return _system_contact_response(read_sessions(SessionLocal), list_system_contacts, system_id)
 
 
-@app.put("/api/systems/{system_id}/contacts")
-def update_system_contacts(system_id: int, payload: dict):
-    """整体覆盖某个系统的负责人列表。"""
-    try:
-        with SessionLocal() as db:
-            items = replace_system_contacts(
-                db=db,
-                system_id=system_id,
-                contacts=payload.get("contacts"),
-            )
-    except ContactValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        logger.exception("负责人保存失败: system_id=%s", system_id)
-        raise HTTPException(status_code=500, detail=f"负责人保存失败: {str(e)}")
+@app.put("/api/systems/{system_id}/contacts", openapi_extra=SYSTEM_CONTACT_BODY, responses=CONTACT_ERRORS)
+async def update_system_contacts(system_id: int, request: Request):
+    """按基准版本替换整组名单关联。历史文本须明确确认后才可转换。"""
+    payload = await contact_payload(request, allowed={"contacts", "version", "confirm_legacy"})
+    return await run_in_threadpool(
+        _system_contact_response, SessionLocal, replace_system_contacts, system_id,
+        contacts=payload.get("contacts"), version=payload.get("version"),
+        confirm_legacy=payload.get("confirm_legacy", False), username=request.state.auth_session.username,
+    )
 
-    if items is None:
-        raise HTTPException(status_code=404, detail="系统不存在")
-    return {"items": items}
+
+@app.post("/api/systems/{system_id}/contacts/restore-legacy", openapi_extra=RESTORE_BODY, responses=CONTACT_ERRORS)
+async def restore_system_contacts(system_id: int, request: Request):
+    """撤回尚未发生后续修改的历史负责人转换。"""
+    payload = await contact_payload(request, allowed={"version"})
+    return await run_in_threadpool(
+        _system_contact_response, SessionLocal, restore_legacy_contacts, system_id,
+        version=payload.get("version"), username=request.state.auth_session.username,
+    )
 
 
 @app.exception_handler(ReviewDomainError)
@@ -752,7 +810,8 @@ def _download_review_run_pdf(run_id: int):
         db.close()
 
         try:
-            pdf_bytes = build_review_pdf(run, merged_report)
+            with report_rendering(run_id, "pdf"):
+                pdf_bytes = build_review_pdf(run, merged_report)
         except RuntimeError as e:
             raise HTTPException(status_code=501, detail=str(e))
         except Exception as e:
@@ -779,7 +838,8 @@ def _download_review_run_xlsx(run_id: int):
         db.expunge_all()
         db.close()
         try:
-            xlsx_bytes = build_review_xlsx(run, merged_report)
+            with report_rendering(run_id, "xlsx"):
+                xlsx_bytes = build_review_xlsx(run, merged_report)
         except ReportExportLimitError as e:
             logger.warning("XLSX 报告超过导出限制: run_id=%s", run_id)
             raise HTTPException(status_code=500, detail=str(e))

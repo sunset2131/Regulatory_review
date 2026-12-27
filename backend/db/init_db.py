@@ -37,6 +37,7 @@ def upgrade_legacy_sqlite() -> None:
     db_dir.mkdir(parents=True, exist_ok=True)
     _preserve_legacy_handover_tables()
     Base.metadata.create_all(bind=engine)
+    _migrate_contact_links()
     _migrate_review_progress()
     _migrate_review_domains()
     _migrate_domain_replacement()
@@ -54,6 +55,27 @@ def upgrade_legacy_sqlite() -> None:
             index.create(bind=engine, checkfirst=True)
     if DATABASE_PATH is not None:
         logger.info("数据库文件: %s", DATABASE_PATH)
+
+
+def _migrate_contact_links() -> None:
+    # Existing addresses and copied contacts must remain untouched for manual review.
+    additions = {
+        "systems": {"contacts_version": "INTEGER NOT NULL DEFAULT 0"},
+        "review_runs": {"notification_contacts_version": "INTEGER"},
+        "review_tasks": {"contacts_version": "INTEGER", "contact_notice": "VARCHAR(255)"},
+        "address_book_contacts": {"version": "VARCHAR(32) NOT NULL DEFAULT ''"},
+        "system_contacts": {"address_book_contact_id": "INTEGER REFERENCES address_book_contacts(id)"},
+    }
+    with engine.begin() as connection:
+        for table, fields in additions.items():
+            columns = {column["name"] for column in inspect(connection).get_columns(table)}
+            for name, definition in fields.items():
+                if name not in columns:
+                    connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {definition}')
+        connection.exec_driver_sql(
+            "UPDATE address_book_contacts SET version = lower(hex(randomblob(16))) "
+            "WHERE version IS NULL OR version = ''"
+        )
 
 
 def _migrate_domain_replacement() -> None:

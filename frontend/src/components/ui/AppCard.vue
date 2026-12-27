@@ -1,27 +1,32 @@
 <template>
-  <section class="card flex flex-col overflow-hidden">
-    <header
+  <Card as="section" class="gap-0 py-0">
+    <CardHeader
       v-if="title || $slots.header || $slots.actions"
-      class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/60 bg-white/40 px-4 py-3 sm:px-5 sm:py-3.5"
+      class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5"
     >
       <slot name="header">
         <div class="min-w-0">
-          <h2 class="label text-slate-800">{{ title }}</h2>
-          <p v-if="subtitle" class="mt-0.5 text-xs text-slate-500">{{ subtitle }}</p>
+          <CardTitle>{{ title }}</CardTitle>
+          <CardDescription v-if="subtitle" class="mt-1">{{ subtitle }}</CardDescription>
         </div>
       </slot>
-      <div v-if="$slots.actions" class="flex flex-wrap items-center gap-2">
+      <CardAction v-if="$slots.actions" class="flex flex-wrap items-center gap-2 self-center">
         <slot name="actions" />
-      </div>
-    </header>
-    <div :class="bodyClass">
+      </CardAction>
+    </CardHeader>
+    <CardContent class="min-w-0" :class="bodyClass">
       <slot />
-    </div>
-  </section>
+    </CardContent>
+    <CardFooter v-if="$slots.footer" class="border-t border-border px-4 py-3">
+      <slot name="footer" />
+    </CardFooter>
+  </Card>
 </template>
 
 <script setup>
-const props = defineProps({
+import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+
+defineProps({
   title: { type: String, default: '' },
   subtitle: { type: String, default: '' },
   bodyClass: { type: String, default: 'p-5' },

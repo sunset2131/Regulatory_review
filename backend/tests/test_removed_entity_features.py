@@ -64,7 +64,7 @@ class RemovedEntityFeaturesTests(unittest.TestCase):
         client = TestClient(main.app, base_url="https://testserver", cookies={"review_session": "fixture"})
         self.addCleanup(client.close)
         with (patch.object(main, "SessionLocal", self.Session),
-              patch("auth_router.auth.read_session", return_value=Session("fixture", False))):
+              patch("auth_router.auth.read_session", return_value=Session("fixture", False, username="reviewer"))):
             for enabled in (True, False):
                 with self.subTest(legacy_flag=enabled), patch.dict("os.environ", {"MATERIAL_PRIVACY_REDACTION_ENABLED": str(enabled)}):
                     detail = client.get(f"/api/review-runs/{run_id}")

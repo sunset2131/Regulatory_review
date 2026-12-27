@@ -302,16 +302,20 @@ export function settingsFieldType(field) {
 
 export function settingsPending(field) {
   // 只读字段没有可保存的待生效值，不能计入待生效、保存或 .env 重载提示。
-  if (settingsFieldReadOnly(field)) return false
+  if (settingsFieldReadOnly(field) || field.pending === false) return false
   return settingsSection(field) === FILE && (field.pending === true || field.next_secret_configured != null || field.next_value != null
     || ['pending', 'pending_restart', 'pending_rebuild', 'pending_restart_and_rebuild', 'restart_required', 'rebuild_required'].includes(field.status))
 }
 
-export function settingsFieldValue(field) {
+export function settingsFieldValue(field, { editing = false } = {}) {
   if (field.secret) return ''
   const section = settingsSection(field)
-  const value = (section === STANDBY ? field.file_value : section === FILE ? field.next_value : null) ?? field.value
+  // 部署环境接管时，编辑框只显示文件值。缺少备用值不能拿当前进程的参数填充。
+  const standby = section === STANDBY || (editing && section === FILE && PROCESS_SOURCES.has(field.source))
+  const value = standby ? field.file_value
+    : settingsPending(field) ? field.next_value : field.value
   const type = settingsFieldType(field)
+  if (type === 'checkbox' && standby && value == null) return null
   if (type === 'checkbox') return value === true || value === 'true' || value === 1
   if (type === 'list' && Array.isArray(value)) return value.join('\n')
   return value == null ? '' : String(value)
@@ -349,19 +353,20 @@ export function documentServicePairingHint({ urlField, tokenField, urlDraft, tok
 }
 
 function fieldChange(field, draft) {
-  if (!draft || documentServiceFieldLocked(field) || settingsFieldReadOnly(field)) return null
-  if (draft.action === 'restore_file') return draft
+  if (!draft || documentServiceFieldLocked(field) || settingsFieldReadOnly(field) || field.status === 'deprecated') return null
+  if (draft.action === 'restore_file') return settingsSourceLabel(field.source) === '页面设置' ? draft : null
 
   const { value } = draft
-  const current = settingsFieldValue(field)
+  const current = settingsFieldValue(field, { editing: true })
   if (field.secret && !String(value ?? '').trim()) return null
   if (value === current) return null
 
   const type = settingsFieldType(field)
+  if (type === 'checkbox' && typeof value !== 'boolean') return { error: '请选择启用或停用。' }
   if (type === 'number') {
     const number = Number(value)
     const integer = ['integer', 'int'].includes(field.type)
-    if (!value.trim() || !Number.isFinite(number) || (integer && !Number.isSafeInteger(number))) {
+    if (!String(value ?? '').trim() || !Number.isFinite(number) || (integer && !Number.isSafeInteger(number))) {
       return { error: integer ? '请输入有效的整数。' : '请输入有效的数字。' }
     }
     if (typeof field.minimum === 'number' && number < field.minimum) return { error: `最小值为 ${field.minimum}。` }
@@ -420,33 +425,38 @@ export function useSettings(groupKey) {
   const historyError = ref('')
   let request
   let historyRequest
+  let testRevision = 0
+
+  function invalidateTest() {
+    testRevision++
+    testOutcome.value = null
+    testError.value = null
+  }
 
   function setDraft(key, change) {
     if (change === undefined) delete drafts.value[key]
     else drafts.value[key] = change
     if (saveError.value?.fields) delete saveError.value.fields[key]
-    if (testError.value?.fields) delete testError.value.fields[key]
     saveNotice.value = null
-    // 服务地址、Token 或其恢复动作一旦变化，旧的服务连接结果不再可信。
-    if (isDocumentServiceField(key)) {
-      testOutcome.value = null
-      if (testError.value?.probe === DOCUMENT_SERVICE_PROBE) testError.value = null
-    } else if (testOutcome.value?.mode === 'draft') {
-      testOutcome.value = null
-    }
+    // 文件备用值不参与运行时测试。修改参与测试的值后，旧结果及迟到的响应均失效。
+    const field = group.value?.fields.find(item => item.key === key)
+    if (field && settingsSection(field) === LIVE) invalidateTest()
   }
 
   function discard() {
     drafts.value = {}
     saveError.value = null
     saveNotice.value = null
-    testError.value = null
-    if (testOutcome.value?.mode === 'draft') testOutcome.value = null
+    invalidateTest()
   }
 
   watch(groupKey, () => {
+    if (busy.value === 'test') {
+      request?.abort()
+      request = undefined
+      busy.value = ''
+    }
     discard()
-    testOutcome.value = null
   }, { flush: 'sync' })
 
   async function perform(action, run, onError) {
@@ -475,8 +485,7 @@ export function useSettings(groupKey) {
       settings.value = data
       reloadError.value = null
       saveError.value = null
-      testError.value = null
-      testOutcome.value = null
+      invalidateTest()
       if (replacingConflict) saveNotice.value = { message: '已载入最新设置。请核对保留的草稿后再保存。' }
     }, (error) => { loadError.value = settingsError(error, '无法读取设置，请重试。').message })
   }
@@ -504,23 +513,29 @@ export function useSettings(groupKey) {
     if (!Object.keys(changes).length) return
 
     const { key, version, effective_version, file_version } = group.value
+    const submitted = Object.entries(drafts.value).filter(([name]) => Object.hasOwn(changes, name))
     return perform('save', async (signal) => {
       saveError.value = null
       saveNotice.value = null
       const data = await saveSettingsGroup(key, { group_version: version, effective_version, file_version, changes }, signal)
       if (signal.aborted) return
-      if (scope) {
-        for (const fieldKey of Object.keys(changes)) delete drafts.value[fieldKey]
-      } else {
-        for (const field of group.value.fields) {
-          if (settingsSection(field) === section) delete drafts.value[field.key]
-        }
-      }
       settings.value = data
-      testOutcome.value = null
-      testError.value = null
-      saveNotice.value = { section }
-    }, (error) => { saveError.value = settingsError(error, '保存失败，草稿已保留。') })
+      if (group.value?.key !== key) return
+      for (const [name, draft] of submitted) {
+        if (drafts.value[name] === draft) delete drafts.value[name]
+      }
+      invalidateTest()
+      const saved = group.value.fields.filter(field => Object.hasOwn(changes, field.key))
+      if (section === FILE && saved.length && saved.every(field => PROCESS_SOURCES.has(field.source))) {
+        saveNotice.value = { section, message: '备用值已写入 .env。当前生效值仍由部署环境控制。' }
+      } else {
+        saveNotice.value = { section }
+      }
+    }, (error) => {
+      if (group.value?.key !== key) return
+      saveError.value = settingsError(error, '保存失败，草稿已保留。')
+      if (saveError.value.conflict) invalidateTest()
+    })
   }
 
   async function reload() {
@@ -532,19 +547,17 @@ export function useSettings(groupKey) {
       settings.value = data
       saveError.value = null
       saveNotice.value = null
-      testOutcome.value = null
-      testError.value = null
+      invalidateTest()
     }, (error) => { reloadError.value = settingsError(error, '重载失败，请检查 .env 后重试。') })
   }
 
   async function test(mode, recipient, options = {}) {
-    if (busy.value || !group.value) return
+    if (busy.value || !group.value || saveError.value?.conflict || !['saved', 'draft'].includes(mode)) return
     const probe = options.probe || ''
     const keys = Array.isArray(options.fields)
       ? options.fields
       : probe === DOCUMENT_SERVICE_PROBE ? DOCUMENT_SERVICE_FIELDS : null
-    testOutcome.value = null
-    testError.value = null
+    invalidateTest()
     const { changes, error } = mode === 'draft' ? changesFor(LIVE, keys) : { changes: {} }
     if (error) {
       testError.value = { ...error, probe }
@@ -552,20 +565,32 @@ export function useSettings(groupKey) {
     }
     if (mode === 'draft' && !Object.keys(changes).length) return
 
-    const payload = { mode, changes }
-    if (probe) payload.probe = probe
-    // 文档服务的草稿探针和保存使用同一组版本字段，由后端在同一快照上校验。
-    if (mode === 'draft' && probe === DOCUMENT_SERVICE_PROBE) {
-      const { version, effective_version, file_version } = group.value
-      Object.assign(payload, { group_version: version, effective_version, file_version })
+    // 连接、草稿和测试邮件必须绑定到本页看到的服务地址与凭证版本。
+    const { key, version, effective_version, file_version } = group.value
+    if (!Number.isSafeInteger(version) || !effective_version || !file_version) {
+      saveNotice.value = null
+      saveError.value = { conflict: true, fields: {}, message: '配置版本不完整，请重新读取后再测试。' }
+      return
     }
+    const payload = { mode, changes, group_version: version, effective_version, file_version }
+    if (probe) payload.probe = probe
     if (recipient) payload.recipient = recipient
-    const key = group.value.key
+    const revision = testRevision
+    const context = { group: key, mode, sentMail: Boolean(recipient), probe }
     return perform('test', async (signal) => {
       const data = await testSettingsGroup(key, payload, signal)
-      if (!signal.aborted) testOutcome.value = { ...data, mode, sentMail: Boolean(recipient), probe }
+      if (signal.aborted || revision !== testRevision || group.value?.key !== key) return
+      if (!data?.status) throw new Error('测试服务未返回结果')
+      testOutcome.value = { ...data, ...context, receivedAt: new Date().toISOString() }
     }, (error) => {
-      testError.value = { ...settingsError(error, '测试请求失败，请检查服务状态后重试。'), probe }
+      if (revision !== testRevision || group.value?.key !== key) return
+      const issue = settingsError(error, '测试请求失败，请检查服务状态后重试。')
+      if (issue.conflict) {
+        saveNotice.value = null
+        saveError.value = issue
+      } else {
+        testError.value = { ...issue, ...context, receivedAt: new Date().toISOString() }
+      }
     })
   }
 

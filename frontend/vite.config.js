@@ -15,6 +15,7 @@ export default defineConfig(({ mode }) => {
   )
 
   return {
+    resolve: { alias: { '@': resolve(__dirname, 'src') } },
     plugins: [
       vue(),
       tailwindcss(),
@@ -30,10 +31,30 @@ export default defineConfig(({ mode }) => {
         },
       },
     ],
+    // JS 引用的 Worker 和预加载资源跟随模块路径，兼容根目录及 /material-review/ 子路径。
+    experimental: {
+      renderBuiltUrl(_filename, { hostType }) {
+        if (hostType === 'js') return { relative: true }
+      },
+    },
     // Charts.css 使用 @property 自定义属性，lightningcss 压缩器无法解析其语法，
     // 改用 esbuild 压缩 CSS。
     build: {
       cssMinify: 'esbuild',
+      // 先把登录入口和它的静态依赖放在一起，避免提前加载其他工作区的界面组件。
+      // 业务页面共用的小模块集中打包。信息提取依赖的表格仍按需加载。
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              { name: 'access', test: /src[\\/]main\.js/, priority: 20 },
+              { name: 'vxe-core', test: /node_modules[\\/](?:@vxe-ui[\\/]core|xe-utils)[\\/]/, includeDependenciesRecursively: false },
+              { name: 'vxe-table', test: /node_modules[\\/]vxe-table[\\/]/, includeDependenciesRecursively: false },
+              { name: 'shared', minShareCount: 2, includeDependenciesRecursively: false },
+            ],
+          },
+        },
+      },
     },
     define: {
       __ENTITY_INFORMATION_ENABLED__: JSON.stringify(entityInformationEnabled),

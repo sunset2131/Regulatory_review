@@ -21,14 +21,21 @@ CREATE DATABASE ai_review OWNER review_app ENCODING 'UTF8' TEMPLATE template0;
 
 ### Windows 服务器直接运行
 
-当前开发机实际 `.env` 已按提供的 WSL 连接配置修改，原 SQLite 行已注释；这不代表已迁移或已创建业务表。不要将开发机 `.env` 直接覆盖服务器：服务器的 PostgreSQL 账号、密码、地址、库名和模型/邮件配置可能不同。`127.0.0.1` 始终代表运行后端的那台 Windows 机器，不代表开发机 WSL。建议服务器使用独立的 `ai_review` 库及非超级用户账号。
+服务器应使用单独的配置文件、独立的 `ai_review` 库及非超级用户账号。`127.0.0.1` 始终指运行后端的机器。请保留服务器原有密钥和材料目录。
 
 1. 停止服务器应用，保留原 SQLite 和材料目录。按前文创建空 PostgreSQL 目标库，更新服务器依赖包；确认 `localinstall/runtime/python/python.exe -c "import psycopg, alembic"` 能正常执行。
 2. 修改服务器 `.env`：把旧 `DATABASE_URL=sqlite:///../data/ai_review.db` 行加 `#` 注释，增加服务器实际 PostgreSQL 连接。不改变其他配置。若终端已有 `DATABASE_URL`，先清除，环境变量优先于 `.env`（CMD 使用 `set DATABASE_URL=`；PowerShell 使用 `Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue`）。
-3. 打开 **CMD**，进入服务器项目根目录（下面假设 `E:\Regulatory_review`）。先初始化表并预检，不导入业务数据：
+3. 在同一 **CMD** 窗口中进入服务器项目根目录，指定所有 Python 命令和 `project.bat` 共用的配置文件绝对路径。使用分支文件时相应改为 `.env.main` 或 `.env.GOC`。核对目标库和进程环境变量。**带 `--init-schema` 会先在目标库建表或升级，之后才检查业务表是否为空。** 仅在确认要初始化的目标库上使用。
 
 ```bat
 cd /d E:\Regulatory_review
+set "PLATFORM_ENV_FILE=%CD%\.env"
+if defined DATABASE_URL echo 请先核对进程中的 DATABASE_URL，确认使用配置文件后清除覆盖值再继续。
+```
+
+确认上述配置无误后执行初始化和预检。
+
+```bat
 .\localinstall\runtime\python\python.exe -u -X utf8 .\backend\scripts\migrate_sqlite_to_postgresql.py --source .\data\ai_review.db --init-schema
 ```
 
@@ -46,7 +53,7 @@ cd /d E:\Regulatory_review
 
 如果明确是 `workbook_extractions_summary_source_run_id_fkey`，表示历史概述的来源轮次已不存在。同步新版 `backend/db/sqlite_transfer.py` 与 `backend/scripts/migrate_sqlite_to_postgresql.py`，可显式增加 `--repair-missing-summary-source`。该选项仅在临时 SQLite 迁移副本中将失效的 `summary_source_run_id` 置空，不删除提取记录、不修改概述正文、有效引用、概述状态或原库；完整备份仍保留原值。预检和导入输出 `repairs` 逐条列出旧值与新值，内容校验针对修复后的副本执行。其他孤立外键仍然拒绝迁移，不会关闭 PostgreSQL 约束。正式导入需停服并指定新的备份文件名。
 
-5. 看到“迁移完成，计数和内容校验已通过”后才用 `project.bat` 启动，检查系统列表、历史报告、提取台账和负责人。本次无需同步前端；必须同步完整 `backend`（包含 `db`、`migrations` 目录及 `.sql` 文件）、`project.bat` 和更新后的便携依赖。只复制迁移入口 `.py` 不够。
+5. 看到“迁移完成，计数和内容校验已通过”后，继续按下文「切流与并发」完成版本检查和账号核对。同步同一版本的完整 `frontend/dist`、`backend`（含 `db`、`migrations` 及 SQL 文件）、`project.bat`、`wait-service.ps1` 和便携依赖。当前负责人提交要求名单 ID 与版本，旧前端的手填数据无法保存。
 
 下面补充 PowerShell / 普通 Python 调用与安全边界。
 
@@ -55,6 +62,7 @@ cd /d E:\Regulatory_review
 以下从项目根目录 PowerShell 执行，先只设置当前终端目标，暂不改实际 .env。密码须 URL 编码（如 @ 为 %40），也可省略 DSN 密码并用 libpq PGPASSFILE 提供。python 可替换为便携 Python 的完整路径：
 
 ```powershell
+$env:PLATFORM_ENV_FILE = (Resolve-Path -LiteralPath '.env').Path
 $env:DATABASE_URL='postgresql+psycopg://review_app:URL_ENCODED_PASSWORD@127.0.0.1:5432/ai_review'
 python backend/scripts/manage_database.py upgrade
 python backend/scripts/manage_database.py check
@@ -75,7 +83,10 @@ python backend/scripts/migrate_sqlite_to_postgresql.py --source ./data/ai_review
 
 ## 切流与并发
 
-迁移成功才改实际 .env 的 DATABASE_URL，用 project.bat 启动。真实环境变量优先于 .env，避免旧终端变量干扰。验证系统/负责人、各域历史、报告、预警筛选、提取台账、摘要、导出和受控新审核。
+1. 导入成功后，确认当前 `PLATFORM_ENV_FILE` 指向启动时使用的文件。若 PowerShell 预检使用临时连接，将验证过的目标连接写入该文件，再执行 `Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue` 清除临时覆盖。使用持续注入的数据库连接时，核对实际服务进程与迁移进程指向同一目标库。
+2. 在同一终端运行 `python backend/scripts/manage_database.py check`。便携部署将 `python` 替换为 `.\localinstall\runtime\python\python.exe`。核对正式导入时源工作副本和目标的表计数及摘要。旧名单在每次制作工作副本时可能生成新的随机版本，因此不同次预检的摘要可能不同。
+3. 在目标库用 `SELECT count(*) FROM platform_auth.accounts;` 核对管理员数量。管理员表独立于导入的业务表。仅当账号数为零且需要默认管理员时运行 `python backend/scripts/manage_admin.py init`，随后在同一交互式终端执行 `python backend/scripts/manage_admin.py activate`，按提示完成本机改密。两步都可以在停服期间完成。已有管理员时跳过这两步。后续管理见[登录说明](login-authentication.md)。
+4. 确认同版前端已经就位，依次运行 `.\project.bat --check`、`.\project.bat --start`。检查各域历史、报告及原件、预警筛选、提取台账、摘要、导出和受控新审核。按[负责人名单升级核对](../deploy/operations.md#负责人名单升级核对)逐系统确认历史联系人，未关联的旧记录不会收信。
 
 连接池默认每进程 pool_size=5、max_overflow=5，取连接/连接建立等待 10 秒、写锁等待 10 秒。协调器长期占用一个连接，审核子进程独立建池；不是全站请求上限。保留单 API worker、审核任务 1、队列 20、上传 2、重请求 2 及原 AI 槽限制，不要增加 Uvicorn workers。
 

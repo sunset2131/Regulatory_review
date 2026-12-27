@@ -306,14 +306,16 @@ async (page) => {
   assert(!(await bodyText()).includes(TYPED_TOKEN), 'saved page must not echo the Token')
   assert(!JSON.stringify(settingsPayload()).includes(TYPED_TOKEN), 'GET/save response fixture must not contain the Token')
 
-  // Saved probe does not send draft changes or version fields.
+  // Saved probe uses the same snapshot and omits draft changes.
   await selectTestMode('settings-service-test-mode', '已保存设置')
   await page.getByRole('button', { name: '测试连接' }).click()
   await page.getByText('成功', { exact: false }).waitFor()
   const savedTest = requests.filter((item) => item.path.endsWith('/test')).at(-1)
   assert(savedTest?.payload?.mode === 'saved', 'saved probe must send mode=saved')
   assert(Object.keys(savedTest?.payload?.changes || {}).length === 0, 'saved probe must not send changes')
-  assert(!('group_version' in savedTest.payload), 'saved probe should not send draft version fields')
+  assert(savedTest.payload.group_version === state.document.version, 'saved probe must send group_version')
+  assert(savedTest.payload.effective_version === state.document.effectiveVersion, 'saved probe must send effective_version')
+  assert(savedTest.payload.file_version === state.document.fileVersion, 'saved probe must send file_version')
 
   // Changing the target prompts for a new Token; choose the paired file restore.
   await field('DOCUMENT_SERVICE_URL').fill('https://restore-candidate.internal/document/')

@@ -284,7 +284,7 @@ class SourceEvidenceTest(unittest.TestCase):
         with (
             patch.object(main, "SessionLocal", self.Session),
             patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
-            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", False, username="reviewer")),
             settings_scope({**REMOTE_SETTINGS, "_DOCUMENT_SERVICE_CONFIG_INVALID": True}),
         ):
             self.assertEqual(client.get(url + "/invalid/preview.pdf").status_code, 401)
@@ -699,7 +699,7 @@ class SourceEvidenceTest(unittest.TestCase):
             "origin": "original", "line_number": 1,
         }}], markdown=text)
         path = f"/api/review-runs/{run_id}/items/{item_id}/evidence"
-        auth = Session("fixture", False)
+        auth = Session("fixture", False, username="reviewer")
         with (
             service(response(payload), response(payload)) as (endpoint, requests),
             contextlib.closing(TestClient(main.app)) as client,
@@ -833,7 +833,7 @@ class SourceEvidenceTest(unittest.TestCase):
             db.add(item)
             db.commit()
         path = f"/api/review-runs/104/items/{item.id}/evidence"
-        auth = Session("fixture", False)
+        auth = Session("fixture", False, username="reviewer")
         with (
             service(reply("old"), reply("new"), reply("old")) as (endpoint, requests),
             contextlib.closing(TestClient(main.app)) as client,
@@ -940,7 +940,7 @@ class SourceEvidenceTest(unittest.TestCase):
             contextlib.closing(TestClient(main.app)) as client,
             patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
             patch.object(main, "SessionLocal", self.Session),
-            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", False, username="reviewer")),
         ):
             self.assertEqual(client.get(url).status_code, 401)
             client.cookies.set("review_session", "fixture")
@@ -1017,7 +1017,7 @@ class SourceEvidenceTest(unittest.TestCase):
             contextlib.closing(TestClient(main.app)) as client, settings_scope(values(endpoint)),
             patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
             patch.object(main, "SessionLocal", self.Session),
-            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", False, username="reviewer")),
         ):
             client.cookies.set("review_session", "fixture")
             rows = {r["path"].split("/", 2)[2]: r for r in client.get(url).json()["materials"]}
@@ -1085,7 +1085,7 @@ class SourceEvidenceTest(unittest.TestCase):
             contextlib.closing(TestClient(main.app)) as client, settings_scope(values(endpoint, token)),
             patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
             patch.object(main, "SessionLocal", self.Session),
-            patch("auth_router.auth.read_session", return_value=Session("fixture", False)),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", False, username="reviewer")),
         ):
             client.cookies.set("review_session", "fixture")
             rows = client.get(url).json()["materials"]

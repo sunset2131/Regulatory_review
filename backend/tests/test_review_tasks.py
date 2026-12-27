@@ -16,15 +16,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from db.models import Base, ReviewRun, ReviewTask, System
 from services.document_service_client import DocumentServiceError
 from services.review_task_runner import run_review_task
+from services.review_observability import TaskProgress, progress
+from services.review_store import get_review_run_raw, run_to_dict
 from services.review_task_manager import ReviewTaskManager
 from services.review_task_service import (
     ReviewTaskError,
     claim_next_task,
     create_review_task,
+    get_review_task,
+    list_review_tasks,
     mark_task_failed,
     recover_interrupted_tasks,
 )
 import review_task_router as review_task_router_module
+from directory_fixture import directory_selection
 from review_report_fixture import scoped_report
 
 
@@ -40,10 +45,157 @@ class ReviewTaskTest(unittest.TestCase):
         )
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(self.engine, expire_on_commit=False)
+        self.selection = directory_selection(self.Session)
 
     def tearDown(self):
         self.engine.dispose()
         self.temp_dir.cleanup()
+
+    def test_worker_stage_metrics_follow_processing_outcome_once_per_task(self):
+        for outcome in ("succeeded", "failed"):
+            task_id = self._create_new_task(f"private-{outcome}.zip")
+            with self.assertLogs("services.review_task_service", level="INFO") as queue_logs:
+                self.assertEqual(claim_next_task(self.Session), task_id)
+            self.assertRegex(queue_logs.output[0], rf"review_task_claimed task_id={task_id} queue_ms=\d+")
+            location = self.upload_dir if outcome == "succeeded" else self.upload_dir / "absent"
+            with self.assertLogs("services.review_observability", level="INFO") as stage_logs:
+                with patch("services.review_task_runner.UPLOAD_DIR", location), TaskProgress(self.Session, task_id):
+                    run_review_task(self.Session, task_id, pipeline_runner=self._passing_pipeline)
+            entries = [line for line in stage_logs.output if "review_stage_timings" in line]
+            self.assertEqual(len(entries), 1)
+            self.assertIn(f"task_id={task_id} outcome={outcome}", entries[0])
+            self.assertNotIn("private-", entries[0])
+            stages = json.loads(entries[0].split("stages_ms=")[1])
+            self.assertIn("initializing", stages)
+            self.assertEqual("persisting" in stages, outcome == "succeeded")
+            with self.Session() as db:
+                self.assertEqual(db.get(ReviewTask, task_id).status, outcome)
+
+    def _run_without_periodic_flush(self, task_id, pipeline):
+        self.assertEqual(claim_next_task(self.Session), task_id)
+        with patch("services.review_task_runner.UPLOAD_DIR", self.upload_dir), TaskProgress(self.Session, task_id) as tracker:
+            with patch.object(tracker, "_flush"):
+                run_review_task(self.Session, task_id, pipeline_runner=pipeline)
+
+    @staticmethod
+    def _ten_items(*_args, **_kwargs):
+        progress("parsing", total_files=17, completed_files=16)
+        progress("reviewing", total_items=10, completed_items=10)
+        return scoped_report({
+            "system_name": "进度验证系统", "domain": "B",
+            "summary": {"total": 10, "passed": 8, "failed": 2, "pass_rate": 80},
+            "check_results": [{"item_name": f"检查项{i}", "pass": i >= 2, "score": 95 if i >= 2 else 0}
+                              for i in range(10)],
+        })
+
+    def test_terminal_counts_commit_with_result_and_repair_reads_only(self):
+        tid = self._create_new_task("complete.zip")
+        self._run_without_periodic_flush(tid, self._ten_items)
+        with self.Session.begin() as db:
+            task = db.get(ReviewTask, tid)
+            self.assertEqual(task.status, "succeeded")
+            self.assertEqual(db.get(ReviewRun, task.review_run_id).status, "failed")
+            self.assertEqual((task.completed_items, task.total_items), (10, 10))
+            self.assertEqual((task.completed_files, task.total_files), (16, 17))
+            task.completed_items = 8  # Simulate an older throttled write.
+        with self.Session.begin() as db:
+            for item in (get_review_task(db, tid), list_review_tasks(db, active=False)["items"][0]):
+                self.assertEqual((item["completed_items"], item["total_items"]), (10, 10))
+            self.assertFalse(db.dirty)
+        with self.Session() as db:
+            self.assertEqual(db.get(ReviewTask, tid).completed_items, 8)
+
+    def test_terminal_counts_malformed_summary_does_not_break_recent_tasks(self):
+        tid = self._create_new_task("malformed.zip")
+        self._run_without_periodic_flush(tid, self._ten_items)
+        with self.Session.begin() as db:
+            run = db.get(ReviewRun, db.get(ReviewTask, tid).review_run_id)
+            for cache, report, expected in (
+                ("[1]", "{}", 0), ('"bad"', "{}", 0), (None, "[1]", 0), (None, '{"summary": [1]}', 0),
+                ('{"warning_count": "3"}', "{}", 3), (None, '{"summary":{"warning_count":2}}', 2),
+                ('{"warning_count":true}', "{}", 0), ('{"warning_count":1e309}', "{}", 0),
+                ('{"warning_count":-1}', "{}", 0),
+            ):
+                run.summary_cache_json, run.merged_report_json = cache, report
+                for item in (get_review_task(db, tid), list_review_tasks(db, active=False)["items"][0]):
+                    self.assertEqual(item["warning_count"], expected)
+                    self.assertEqual(item["completed_items"], 10)
+                self.assertEqual(run_to_dict(run)["warning_count"], expected)
+
+    def test_terminal_counts_failed_task_keeps_only_observed_progress(self):
+        def fail(*args, **kwargs):
+            progress("reviewing", total_items=10, completed_items=3, total_files=5, completed_files=0)
+            raise RuntimeError("stopped")
+
+        tid = self._create_new_task("failed.zip")
+        self._run_without_periodic_flush(tid, fail)
+        with self.Session() as db:
+            task = db.get(ReviewTask, tid)
+            self.assertEqual(task.status, "failed")
+            self.assertEqual((task.completed_items, task.total_items), (3, 10))
+            self.assertEqual((task.completed_files, task.total_files), (0, 5))
+            self.assertIsNone(task.review_run_id)
+
+    def test_recheck_counts_only_returned_targets_and_handles_historical_rows(self):
+        full = self._create_new_task("full.zip")
+        self._run_without_periodic_flush(full, self._ten_items)
+        with self.Session() as db:
+            base = db.get(ReviewTask, full)
+            tid = create_review_task(
+                db, task_type="recheck", system_id=base.system_id, base_run_id=base.review_run_id,
+                source_file_name="subset.zip", source_file_path=self._source_file("subset.zip"),
+                source_file_size=3,
+            ).id
+
+        def subset(*args, **kwargs):
+            self.assertEqual(set(kwargs["target_item_names"]), {"检查项0", "检查项1"})
+            return {"domain": "B", "review_scope": "partial", "missing_target_items": ["检查项1"],
+                    "check_results": [{"item_name": "检查项0", "score": 80, "pass": True}]}
+
+        self._run_without_periodic_flush(tid, subset)
+        with self.Session.begin() as db:
+            task = db.get(ReviewTask, tid)
+            self.assertEqual(task.status, "succeeded")
+            self.assertEqual((task.completed_items, task.total_items), (1, 1))
+            run = db.get(ReviewRun, task.review_run_id)
+            for item in (get_review_task(db, tid), run_to_dict(run), get_review_run_raw(db, run.id)):
+                self.assertEqual((item["completed_item_count"], item["expected_item_count"]), (1, 10))
+            self.assertEqual(len(json.loads(run.target_item_names_json)), 2)
+            task.completed_items, task.total_items, run.summary_cache_json = 0, 1, "{}"
+            self.assertEqual(get_review_task(db, tid)["completed_items"], 0)
+            task.completed_items, task.total_items = None, None
+            missing = get_review_task(db, tid)
+            self.assertEqual((missing["completed_items"], missing["total_items"]), (None, None))
+            self.assertEqual(missing["expected_item_count"], 10)
+            task.completed_items, task.total_items = 0, 0
+            self.assertEqual(get_review_task(db, tid)["total_items"], 0)
+            task.completed_items, task.total_items = 1, 2
+            self.assertEqual(get_review_task(db, tid)["completed_items"], 2)
+            for raw in (None, "broken", "{}", "4", '[""]', '["A", 1]', '["A"," A "]', "[]",
+                        json.dumps([str(i) for i in range(11)])):
+                run.target_item_names_json = raw
+                item = get_review_task(db, tid)
+                self.assertEqual((item["completed_items"], item["total_items"]), (1, 2), raw)
+                self.assertEqual(item["completed_item_count"], 1)
+                run_to_dict(run)
+                get_review_run_raw(db, run.id)
+            run.target_item_names_json = '["A","B"]'
+            for field, value in (("requested_review_domain", "M"), ("status", "failed"),
+                                 ("status", "running"), ("task_type", "existing_full")):
+                original = getattr(task, field)
+                setattr(task, field, value)
+                invalid = get_review_task(db, tid)
+                self.assertEqual((invalid["completed_items"], invalid["expected_item_count"]), (1, 2), field)
+                self.assertEqual(invalid["base_run_id"], base.review_run_id)
+                for key in ("review_run_id", "run_no", "domain_run_no", "average_score", "review_status", "warning_count"):
+                    self.assertIsNone(invalid[key], key)
+                setattr(task, field, original)
+            task.requested_review_domain = "BM"
+            self.assertEqual(get_review_task(db, tid)["review_run_id"], run.id)
+            task.requested_review_domain, task.requested_domain = None, None
+            self.assertEqual(get_review_task(db, tid)["review_run_id"], run.id)
+            run.system_id += 10
+            self.assertIsNone(get_review_task(db, tid)["review_run_id"])
 
     def test_new_full_task_runs_and_commits_result_with_contacts(self):
         relative_path = self._source_file("new-full.zip")
@@ -56,11 +208,7 @@ class ReviewTaskTest(unittest.TestCase):
                 source_file_name="新系统.zip",
                 source_file_path=relative_path,
                 source_file_size=3,
-                request_payload={
-                    "contacts": [
-                        {"name": "负责人", "email": "owner@example.com", "enabled": True},
-                    ]
-                },
+                request_payload={"contacts": self.selection},
             )
             task_id = task.id
 
@@ -79,6 +227,52 @@ class ReviewTaskTest(unittest.TestCase):
             self.assertEqual(run.system_id, task.system_id)
             self.assertEqual(len(run.system.contacts), 1)
             self.assertEqual(run.system.contacts[0].email, "owner@example.com")
+
+    def test_stale_selection_preserves_results_without_redirecting_mail(self):
+        from db.models import AddressBookContact
+        from services.contact_service import replace_system_contacts
+        from services.notification_service import send_review_run_notification
+        from services.review_task_service import get_review_task
+
+        task_id = self._create_new_task("stale.zip")
+        self.assertEqual(claim_next_task(self.Session), task_id)
+        with self.Session.begin() as db:
+            person = db.get(AddressBookContact, self.selection[0]["address_book_contact_id"])
+            person.version = "f" * 32
+            person.email = "changed@example.com"
+        with patch("services.review_task_runner.UPLOAD_DIR", self.upload_dir):
+            run_review_task(self.Session, task_id, pipeline_runner=self._passing_pipeline)
+        with self.Session() as db:
+            task = get_review_task(db, task_id)
+            self.assertEqual(task["status"], "succeeded")
+            self.assertIn("负责人", task["contact_notice"])
+            run = db.get(ReviewRun, task["review_run_id"])
+            self.assertEqual(run.system.contacts, [])
+            self.assertIsNone(run.notification_contacts_version)
+            self.assertNotIn("example.com", json.dumps(task))
+        current = directory_selection(self.Session, "changed@example.com")
+        with self.Session() as db:
+            replace_system_contacts(db, task["system_id"], current, version=0)
+        with self.Session() as db, patch("services.notification_service.NOTIFICATION_ENABLED", True), \
+             patch("services.notification_service.send_email") as send_email:
+            self.assertEqual(send_review_run_notification(db, task["review_run_id"])["reason"], "contacts_changed")
+            send_email.assert_not_called()
+
+    def test_pre_migration_queued_task_does_not_import_text_as_an_owner(self):
+        task_id = self._create_new_task("old.zip")
+        with self.Session.begin() as db:
+            db.get(ReviewTask, task_id).request_payload_json = json.dumps(
+                {"contacts": [{"email": "unverified@example.test", "enabled": True}]}
+            )
+        self.assertEqual(claim_next_task(self.Session), task_id)
+        with patch("services.review_task_runner.UPLOAD_DIR", self.upload_dir):
+            run_review_task(self.Session, task_id, pipeline_runner=self._passing_pipeline)
+        with self.Session() as db:
+            task = db.get(ReviewTask, task_id)
+            self.assertEqual(task.status, "succeeded")
+            self.assertTrue(task.contact_notice)
+            self.assertEqual(db.get(System, task.system_id).contacts, [])
+            self.assertIsNone(db.get(ReviewRun, task.review_run_id).notification_contacts_version)
 
     def test_legacy_task_rejects_explicit_empty_category(self):
         with self.Session() as db:
@@ -169,6 +363,34 @@ class ReviewTaskTest(unittest.TestCase):
         self.assertIsNone(claim_next_task(self.Session))
         mark_task_failed(self.Session, first_id, "REVIEW_PIPELINE_FAILED", "失败")
         self.assertEqual(claim_next_task(self.Session), second_id)
+
+    def test_existing_system_change_during_processing_preserves_review_with_mail_on_hold(self):
+        from services.contact_service import replace_system_contacts
+
+        system_id = self._system_with_run(status="failed")
+        relative_path = self._source_file("review.zip")
+        with self.Session() as db:
+            replace_system_contacts(db, system_id, self.selection, version=0)
+            task = create_review_task(
+                db, task_type="existing_full", system_id=system_id, base_run_id=None,
+                source_file_name="review.zip", source_file_path=relative_path, source_file_size=3,
+            )
+            task_id = task.id
+            self.assertEqual(task.contacts_version, 1)
+        self.assertEqual(claim_next_task(self.Session), task_id)
+        changed = directory_selection(self.Session, "other@example.com")
+        with self.Session() as db:
+            replace_system_contacts(db, system_id, changed, version=1)
+        with patch("services.review_task_runner.UPLOAD_DIR", self.upload_dir):
+            run_review_task(self.Session, task_id, pipeline_runner=self._passing_pipeline)
+        with self.Session() as db:
+            task = db.get(ReviewTask, task_id)
+            self.assertEqual(task.status, "succeeded")
+            self.assertIn("负责人", task.contact_notice)
+            run = db.get(ReviewRun, task.review_run_id)
+            self.assertEqual(run.run_no, 2)
+            self.assertIsNone(run.notification_contacts_version)
+            self.assertEqual([row.email for row in run.system.contacts], ["other@example.com"])
 
     def test_same_system_rejects_a_second_active_task(self):
         system_id = self._system_with_run(status="failed")
@@ -267,6 +489,7 @@ class ReviewTaskTest(unittest.TestCase):
                         db, task_type=task_type, system_id=system_id if task_type == "recheck" else None,
                         base_run_id=baseline if task_type == "recheck" else None, source_file_name=source,
                         source_file_path=source, source_file_size=3,
+                        request_payload={"contacts": self.selection} if task_type == "new_full" else None,
                     )
                     task_id = task.id
                 self.assertEqual(claim_next_task(self.Session), task_id)
@@ -309,7 +532,7 @@ class ReviewTaskTest(unittest.TestCase):
             response = client.post(
                 "/api/review/full",
                 files={"file": ("materials.zip", b"zip", "application/zip")},
-                data={"contacts_json": json.dumps([{"email": "owner@example.com"}])},
+                data={"contacts_json": json.dumps(self.selection)},
             )
             self.assertEqual(response.status_code, 202)
             self.assertEqual(response.headers["location"], "/api/review-tasks/1")
@@ -390,7 +613,7 @@ class ReviewTaskTest(unittest.TestCase):
                 source_file_name=filename,
                 source_file_path=relative_path,
                 source_file_size=3,
-                request_payload={"contacts": [{"email": f"{filename}@example.com"}]},
+                request_payload={"contacts": self.selection},
             )
             return task.id
 

@@ -2,6 +2,7 @@
 SQLAlchemy ORM models for audit history.
 """
 from datetime import datetime
+from uuid import uuid4
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -31,6 +32,7 @@ class System(Base):
     review_domains_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     latest_runs_by_domain_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     review_summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    contacts_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     latest_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latest_status: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     latest_score: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -76,6 +78,7 @@ class ReviewRun(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     system_id: Mapped[int] = mapped_column(ForeignKey("systems.id"), nullable=False, index=True)
+    notification_contacts_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     run_no: Mapped[int] = mapped_column(Integer, nullable=False)
     domain_run_no: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     material_domain_action: Mapped[str | None] = mapped_column(String(24), nullable=True)
@@ -117,6 +120,20 @@ class ReviewRun(Base):
         foreign_keys="WorkbookExtraction.review_run_id",
         cascade="all, delete-orphan",
     )
+
+
+class ReviewManualConfirmation(Base):
+    """Internal audit record. The parent round supplies the confirmation time."""
+    __tablename__ = "review_manual_confirmations"
+    __table_args__ = (
+        CheckConstraint("length(username) BETWEEN 1 AND 32", name="ck_review_manual_confirmation_username"),
+        CheckConstraint("reason IS NULL OR length(reason) BETWEEN 1 AND 500", name="ck_review_manual_confirmation_reason"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    review_run_id: Mapped[int] = mapped_column(ForeignKey("review_runs.id", ondelete="CASCADE"), nullable=False, unique=True)
+    username: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
 class ReviewTask(Base):
@@ -166,6 +183,8 @@ class ReviewTask(Base):
     total_items: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_progress_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    contacts_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    contact_notice: Mapped[str | None] = mapped_column(String(255), nullable=True)
     request_payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -343,6 +362,9 @@ class AddressBookContact(Base):
     __tablename__ = "address_book_contacts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    version: Mapped[str] = mapped_column(
+        String(32), default=lambda: uuid4().hex, onupdate=lambda: uuid4().hex, nullable=False,
+    )
     name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     # Retained for existing databases and legacy SQLite imports.
@@ -355,9 +377,13 @@ class AddressBookContact(Base):
 
 class SystemContact(Base):
     __tablename__ = "system_contacts"
+    __table_args__ = (
+        Index("uq_system_contacts_owner", "address_book_contact_id", "system_id", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     system_id: Mapped[int] = mapped_column(ForeignKey("systems.id"), nullable=False, index=True)
+    address_book_contact_id: Mapped[int | None] = mapped_column(ForeignKey("address_book_contacts.id"))
     name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     # Retained for existing databases and legacy SQLite imports.
@@ -376,6 +402,21 @@ class SystemContact(Base):
     notifications: Mapped[list["ReviewNotification"]] = relationship(
         back_populates="contact",
     )
+
+
+class SystemContactConversion(Base):
+    """Private before-image of one explicitly confirmed group of legacy owners."""
+    __tablename__ = "system_contact_conversions"
+    __table_args__ = (UniqueConstraint("system_id", "version", name="uq_contact_conversion_version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    previous_json: Mapped[str] = mapped_column(Text, nullable=False)
+    username: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+    restored_by: Mapped[str | None] = mapped_column(String(32))
+    restored_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class ReviewNotification(Base):

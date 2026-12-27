@@ -94,7 +94,7 @@ def build_milestone_facts(run: ReviewRun, report: dict | None = None) -> dict:
         else:
             failed_items.append(item)
 
-    force_pass = run.review_type == "force_pass" or report.get("force_pass") is True
+    force_pass = run.review_type == "force_pass"
     system_name = run.system.system_alias or run.system.system_name if run.system is not None else run.system_name
     source_name = run.source_file_name
     safe_report = redact_material_payload(
@@ -109,7 +109,7 @@ def build_milestone_facts(run: ReviewRun, report: dict | None = None) -> dict:
         "review_status": run.status,
         "created_at": run.created_at.isoformat() if run.created_at else None,
         "force_pass": force_pass,
-        "force_pass_base_run_id": _optional_int(report.get("force_pass_base_run_id")),
+        "force_pass_base_run_id": _optional_int(report.get("force_pass_base_run_id")) if force_pass else None,
         "check_items_available": bool(passed_items or failed_items),
         "passed_items": passed_items,
         "failed_items": failed_items,
@@ -324,7 +324,7 @@ def retry_milestone_summary(db: Session, run_id: int) -> ReviewMilestoneSummary 
     if row.status != "failed":
         return row
     row.status = "pending"
-    row.notification_dispatched = False
+    # Regenerate the explanation only. A completed delivery must never be replayed.
     row.summary_text = None
     row.model_name = None
     row.generated_at = None

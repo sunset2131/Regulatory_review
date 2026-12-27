@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auth_router import AuthenticationMiddleware
-from db.models import Base, ReviewItem, ReviewRun, ReviewTask, System, WorkbookExtraction
+from db.models import Base, ReviewItem, ReviewManualConfirmation, ReviewRun, ReviewTask, System, WorkbookExtraction
 from integration_detail_router import router
 from services import integration_queries, integration_reviews
 from services.integration_privacy import bind_id
@@ -115,6 +115,20 @@ class DetailRoutes(unittest.TestCase):
         self.assertEqual(len(self.get(priority="high")["items"][0]["checks"]), 1)
         self.assertNotIn("checks", self.get(view="summary")["items"][0])
 
+    def test_manual_confirmation_remains_a_boolean_without_internal_audit_data(self):
+        with self.sessions.begin() as db:
+            run = db.get(ReviewRun, 3)
+            run.review_type, run.status = "force_pass", "passed"
+            run.merged_report_json = json.dumps({**json.loads(run.merged_report_json), "force_pass_base_run_id": 1})
+            db.add(ReviewManualConfirmation(review_run_id=run.id, username="private_reviewer", reason="private-comment"))
+        detail = self.get(review_run_id=3)
+        report = detail["items"][0]["report"]
+        self.assertIs(report["manual_confirmation"], True)
+        self.assertEqual(report["force_pass_base_run_id"], 1)
+        for data in (detail, self.get(report_view="raw"), self.get(view="summary"), self.get("progress", event_id="run:3")):
+            self.assertNotIn("private_reviewer", str(data))
+            self.assertNotIn("private-comment", str(data))
+
     def test_history_and_inner_paging_while_latest_changes(self):
         with patch.object(integration_reviews, "CHUNK_BYTES", 50):
             request = {"scope": "history", "limit": 1}
@@ -133,6 +147,28 @@ class DetailRoutes(unittest.TestCase):
                 cursor = result["next_cursor"]
             self.assertEqual([c["review_item_id"] for g in seen for c in g["checks"]], [30, 31, 10, 11])
             self.assertEqual([r["row_number"] for g in seen for b in g["workbooks"] for r in b["rows"]], list(range(1, 7)))
+
+    def test_task_progress_follows_only_authorized_linked_scope(self):
+        with self.sessions.begin() as db:
+            db.get(ReviewRun, 3).target_item_names_json = '["监控服务","不应输出"]'
+            for tid, domain, rid in ((3, "B", 3), (4, "M", 1), (5, "B", 2)):
+                db.add(ReviewTask(id=tid, task_type="recheck", status="succeeded", system_id=1,
+                                  requested_review_domain=domain, review_run_id=rid,
+                                  completed_items=1, total_items=2, source_file_name="internal.zip",
+                                  source_file_path="secret", source_file_size=9))
+        for query in ({"task_id": 3}, {"event_id": "run:3"}):
+            row = self.get("progress", **query)["items"][0]
+            self.assertEqual((row["completed_items"], row["total_items"]), (2, 2))
+            self.assertNotIn("target_item_names", row)
+        for tid in (4, 5):
+            self.get("progress", task_id=tid, status=404)
+        with self.sessions.begin() as db:
+            self.assertEqual(db.get(ReviewTask, 3).completed_items, 1)
+            db.get(ReviewTask, 3).total_items = None
+        self.assertIsNone(self.get("progress", task_id=3)["items"][0].get("total_items"))
+        with self.sessions.begin() as db:
+            db.get(ReviewRun, 3).target_item_names_json = '{"bad": "shape"}'
+        self.assertEqual(self.get("progress", task_id=3)["items"][0]["completed_items"], 1)
 
     def test_progress_extractions_and_files(self):
         records = self.get("progress")["items"]

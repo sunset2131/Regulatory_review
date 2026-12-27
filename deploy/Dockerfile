@@ -9,13 +9,6 @@ WORKDIR /app/backend
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 RUN pip install --no-cache-dir "uvicorn[standard]>=0.30" "httpx>=0.27" "starlette>=0.37"
 
-FROM runtime AS dependencies
-RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhei tzdata \
-    && rm -rf /var/lib/apt/lists/*
-COPY backend/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt && pip check
-
 FROM packages AS assets
 COPY frontend/ ./
 ARG ENTITY_INFORMATION_ENABLED=false
@@ -27,6 +20,14 @@ COPY backend/services/runtime_settings/boundary.py backend/services/runtime_sett
 COPY --from=assets /build/frontend/dist /app/frontend/dist
 USER 10001:10001
 CMD ["python", "frontend_server.py"]
+
+# Keep backend-only installs after the frontend target for legacy Docker builders.
+FROM runtime AS dependencies
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhei tzdata \
+    && rm -rf /var/lib/apt/lists/*
+COPY backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt && pip check
 
 FROM dependencies AS backend
 ENV PLATFORM_DEPLOYMENT_MODE=container

@@ -23,6 +23,7 @@ from services.review_task_service import (
     _ensure_queue_capacity,
     _ensure_system_exists,
     _validate_task_identity,
+    validated_task_contacts,
 )
 from services.upload_expiry import cleanup_terminal_upload_archives, expire_uploads, expired_upload_filter, expired_upload_message
 from services.domain_catalog import ReviewDomainError, business_domain, normalize_review_domain, stored_review_domain
@@ -99,6 +100,7 @@ def create_upload(
     begin_write(db)
     try:
         _validate_upload_identity(db, task_type, system_id, base_run_id, review_domain=selected_review)
+        contacts = validated_task_contacts(db, task_type, contacts)
         material_domain_action, source_review_domain, source_base_run_id = validate_action(
             db, task_type=task_type, system_id=system_id, target_domain=selected_review,
             base_run_id=base_run_id, action=material_domain_action,
@@ -441,7 +443,9 @@ def queue_review_task(
         _validate_upload_identity(db, upload.task_type, upload.system_id, upload.base_run_id, exclude_upload_id=upload.id)
         if upload.requested_system_name:
             ensure_new_name(db, upload.requested_system_name, exclude_upload_id=upload.id)
+        contacts = validated_task_contacts(db, upload.task_type, json.loads(upload.contacts_json or "[]"))
         task = ReviewTask(
+            contacts_version=db.get(System, upload.system_id).contacts_version if upload.system_id is not None else None,
             task_type=upload.task_type,
             status="queued",
             system_id=upload.system_id,
@@ -458,7 +462,7 @@ def queue_review_task(
             source_file_name=upload.file_name,
             source_file_path=source_file_path,
             source_file_size=actual_size,
-            request_payload_json=json.dumps({"contacts": json.loads(upload.contacts_json or "[]")}, ensure_ascii=False) if upload.task_type == "new_full" else None,
+            request_payload_json=json.dumps({"contacts": contacts}, ensure_ascii=False) if upload.task_type == "new_full" else None,
         )
         db.add(task)
         db.flush()

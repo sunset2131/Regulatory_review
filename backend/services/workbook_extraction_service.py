@@ -8,7 +8,7 @@ import posixpath
 import re
 import zipfile
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from itertools import islice
 from io import BytesIO
@@ -34,7 +34,7 @@ from services.asset_ledger.validation import is_ignorable_k8s_matrix_row, is_k8s
 from services.asset_ledger.registry import NEW_OS_TABLES, TABLES, WORKBOOK_TABLES, normalize_header
 from services.asset_ledger import validation
 from services.material_workbooks import NEW_FILENAMES, TEMPLATE_VERSION, account_filename, password_header
-from services.workbook_header_view import apply_current_header_view
+from services.workbook_header_view import apply_current_header_view, is_sample_row
 
 logger = logging.getLogger(__name__)
 MAX_MEMBERS = 5000
@@ -648,8 +648,10 @@ def compare_sheets(previous: list[dict], current: list[dict], from_run_id: int |
     return {"status": "changed" if added or removed or changed else "unchanged", "from_run_id": from_run_id, "added": added, "removed": removed, "changed": changed}
 
 
-def row_matches_search(row, search, column_count=None):
-    for value in islice(row.get("values") or (), column_count):
+def row_matches_search(row, search, column_count=None, ignored_columns=()):
+    for index, value in enumerate(islice(row.get("values") or (), column_count)):
+        if index in ignored_columns:
+            continue
         if isinstance(value, str):
             if search in value.casefold():
                 return True
@@ -664,28 +666,102 @@ class WorkbookRowPage:
     limit: int
     search: str
     source_domain: str | None
+    exclude_samples: bool = False
+    include_source: bool = False
     row_count: int = 0
     total: int = 0
+    sample_count: int = 0
+    source_columns: dict = field(default_factory=dict)
+    exclude_sequence_from_search: bool = False
 
-    def select(self, rows, review_domain, column_count):
+    def map_columns(self, sheet, domain, index_map):
+        """Compose the template projection with occurrence-aware cross-domain header alignment."""
+        if not self.include_source:
+            return
+        original = sheet.get("_source_order") if sheet.get("headers_projected") else range(len(index_map))
+        if domain in self.source_columns:
+            # Duplicate old sheets of the same name cannot identify an individual source.
+            self.source_columns[domain] = {}
+            return
+        self.source_columns[domain] = {
+            display: get_column_letter(position + 1)
+            for display, position in zip(index_map, original or ())
+            if type(position) is int and 0 <= position < MAX_COLUMNS
+        }
+
+    def select(self, rows, review_domain, column_count, headers):
         self.row_count += len(rows)
         start = self.offset - self.total
         stop = start + self.limit
-        if not self.search and self.source_domain in (None, "all"):
+        if not self.exclude_samples and not self.search and self.source_domain in (None, "all"):
             self.total += len(rows)
             return rows[max(0, start):max(0, stop)]
+        # 合并前各域的列顺序可能不同，按本域当前表头跳过台账隐藏的序号。
+        ignored_columns = set()
+        if self.search and self.exclude_sequence_from_search:
+            ignored_columns = {i for i, name in enumerate(headers) if re.sub(r"\s", "", str(name)) == "序号"}
         page = []
         count = 0
         for row in rows:
-            if self.source_domain not in (None, "all") and row.get("source_review_domain", review_domain) != self.source_domain:
+            if self.exclude_samples and is_sample_row(row):
+                self.sample_count += 1
                 continue
-            if self.search and not row_matches_search(row, self.search, column_count):
+            if self.source_domain not in (None, "all"):
+                row_domain = row.get("source_review_domain", review_domain)
+                if column_count is None:
+                    # Historical single-snapshot rows can have an explicit null domain.
+                    row_domain = row_domain or review_domain
+                if row_domain != self.source_domain or (self.include_source and row_domain != review_domain):
+                    continue
+            if self.search and not row_matches_search(row, self.search, column_count, ignored_columns):
                 continue
             if start <= count < stop:
                 page.append(row)
             count += 1
         self.total += count
         return page
+
+    def source_details(self, db, result, kind, column_count):
+        """Validate actual source runs in one narrow query. The merged book is not a source."""
+        workbook = result["workbooks"][kind]
+        sources = workbook.get("sources") if result["review_domain"] == "all" else [
+            {**workbook, "review_domain": result["review_domain"], "review_run_id": result["review_run_id"]}
+        ]
+        sources = [source for source in sources if source["review_domain"] in self.source_columns]
+        ids = {source.get("source_run_id") for source in sources if source.get("source_run_id")}
+        model = K8SWorkbookExtraction if kind == "k8s" else WorkbookExtraction
+        statement = select(
+            ReviewRun.id, ReviewRun.domain, ReviewRun.review_domain, ReviewRun.run_no, ReviewRun.domain_run_no,
+            model.source_file,
+        ).join(model, model.review_run_id == ReviewRun.id).where(
+            ReviewRun.id.in_(ids), ReviewRun.system_id == result["system_id"], model.system_id == result["system_id"],
+            model.status == "ready", model.source_run_id == ReviewRun.id,
+        )
+        if model is WorkbookExtraction:
+            statement = statement.where(model.workbook_type == kind)
+        origins = {row.id: row for row in db.execute(statement)} if ids else {}
+        run_numbers = {item["review_run_id"]: item["run_no"] for item in result.get("source_runs") or [result]}
+        details = {}
+        for source in sources:
+            domain = source["review_domain"]
+            snapshot_id = source["review_run_id"]
+            origin = origins.get(source.get("source_run_id"))
+            status = source.get("status")
+            verified = (origin is not None and _run_review_domain(origin) == domain
+                        and origin.source_file == source.get("source_file")
+                        and ((status == "ready" and origin.id == snapshot_id)
+                             or (status in {"inherited", "stale"} and origin.run_no < run_numbers[snapshot_id])))
+            # Account sanitization may remove columns entirely; never infer these positions from the display.
+            positions = self.source_columns[domain] if verified and kind != "accounts" else {}
+            details[domain] = {
+                "review_run_id": snapshot_id, "status": status,
+                "source_run_id": origin.id if verified else None,
+                "source_run_no": origin.run_no if verified else None,
+                "source_domain_run_no": origin.domain_run_no if verified else None,
+                "source_file": PureWindowsPath(origin.source_file).name if verified and origin.source_file else None,
+                "columns": [positions.get(index) for index in range(column_count)],
+            }
+        return details
 
 
 def list_run_extractions(
@@ -731,7 +807,9 @@ def list_run_extractions(
                                    workbook_type=workbook_type, header_sources=header_sources, sheet_filter=sheet_filter,
                                    keep_sheet_positions=keep_sheet_positions, target_sheet_name=header_sheet_name)
     if header_sources is not None:
-        apply_current_header_view(header_sources, header_sheet_name)
+        apply_current_header_view(header_sources, header_sheet_name,
+                                  include_source=bool(row_page and row_page.include_source),
+                                  exclude_samples=bool(row_page and row_page.exclude_samples))
     return result
 
 
@@ -885,7 +963,9 @@ def _list_merged_domain_extractions(db: Session, system: System, *, summary_only
     if not results:
         return {"system_id": system.id, "review_run_id": None, "run_no": None, "domain": None, "review_domain": "all", "system_type": None, "review_domains": [], "business_domains": [], "system_types": [], "source_runs": [], "workbooks": {}}
     if header_sources is not None:
-        apply_current_header_view(header_sources, header_sheet_name)
+        apply_current_header_view(header_sources, header_sheet_name,
+                                  include_source=bool(row_page and row_page.include_source),
+                                  exclude_samples=bool(row_page and row_page.exclude_samples))
     merged = {
         "system_id": system.id,
         "review_run_id": None,
@@ -980,7 +1060,8 @@ def _merge_workbook_sheets(target: list[dict], source: list[dict], review_domain
         has_rows = "rows" in sheet
         rows = sheet.get("rows") or []
         if row_page is not None:
-            rows = row_page.select(rows, review_domain, len(index_map))
+            row_page.map_columns(sheet, review_domain, index_map)
+            rows = row_page.select(rows, review_domain, len(index_map), incoming_headers)
         for row in rows:
             enriched = dict(row)
             values = row.get("values") or []
@@ -994,6 +1075,11 @@ def _merge_workbook_sheets(target: list[dict], source: list[dict], review_domain
             enriched["values"] = aligned
             enriched.setdefault("source_review_domain", review_domain)
             enriched.setdefault("source_run_id", source_run_id)
+            if row_page and row_page.include_source and (
+                enriched["source_review_domain"] != review_domain or enriched["source_run_id"] != source_run_id
+            ):
+                enriched["source_review_domain"] = None
+                enriched["source_run_id"] = None
             if extraction_status is not None and enriched["source_review_domain"] == review_domain:
                 enriched["source_extraction_status"] = extraction_status
             current["rows"].append(enriched)

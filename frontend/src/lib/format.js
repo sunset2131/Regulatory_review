@@ -98,8 +98,73 @@ export function overallStatus(system) {
   return system?.overall_status ?? system?.latest_status ?? null
 }
 
+// 兼容数字字符串，避免 Number(null)、Number('') 等把缺分变成 0 分。
+export function scoreValue(value) {
+  const score = typeof value === 'string' && value.trim() ? Number(value) : value
+  return Number.isFinite(score) ? score : null
+}
+
 export function overallScore(system) {
-  return system?.overall_score ?? system?.latest_score ?? null
+  return scoreValue(system?.overall_score) ?? scoreValue(system?.latest_score)
+}
+
+export function systemScoreStats(systems) {
+  let sum = 0
+  let count = 0
+  for (const system of systems) {
+    const score = overallScore(system)
+    if (score === null) continue
+    sum += score
+    count++
+  }
+  return { count, average: count ? sum / count : null }
+}
+
+export function matchesScoreBand(system, band) {
+  if (band === 'all') return true
+  const score = overallScore(system)
+  if (score === null) return false
+  if (band === 'high') return score >= 90
+  if (band === 'mid') return score >= 80 && score < 90
+  if (band === 'low') return score < 80
+  return true
+}
+
+export function compareScores(left, right, direction) {
+  const a = scoreValue(left)
+  const b = scoreValue(right)
+  if (a === b) return 0
+  if (a === null) return 1
+  if (b === null) return -1
+  return direction === 'desc' ? b - a : a - b
+}
+
+// 轮次均分按材料域分组，缺分轮次不画点，保留后续轮次的原编号。
+export function scoreTrendSeries(rounds, scope = 'all') {
+  const groups = new Map()
+  for (const run of rounds) {
+    const domain = run.review_domain || run.domain || ''
+    if (scope !== 'all' && domain !== scope) continue
+    const value = scoreValue(run.average_score)
+    if (value === null) continue
+    if (!groups.has(domain)) groups.set(domain, [])
+    groups.get(domain).push({
+      round: run.domain_run_no ?? run.run_no, inDomain: run.domain_run_no != null, date: run.created_at, value,
+    })
+  }
+  return [...groups.entries()]
+    .map(([domain, rows]) => ({
+      domain,
+      label: reviewDomainLabel(domain),
+      points: rows.sort((a, b) => a.round - b.round).map(({ round, inDomain, date, value }) => ({
+        round, inDomain,
+        label: round == null ? '轮次未知' : `第 ${round} 轮`,
+        date: formatDate(date),
+        value,
+        display: `分数 ${formatScore(value)}`,
+      })),
+    }))
+    .sort((a, b) => a.domain.localeCompare(b.domain))
 }
 
 export function overallCoverage(system) {
@@ -183,13 +248,13 @@ const METHODS = {
 
 // tone -> 文字/背景类名
 export const TONES = {
-  ok: 'text-emerald-600 bg-emerald-50/80 border border-emerald-200/60',
-  bad: 'text-rose-500 bg-rose-50/60 border border-rose-200/50',
-  warn: 'text-amber-600 bg-amber-50/80 border border-amber-200/60',
-  info: 'text-sky-600 bg-sky-50/80 border border-sky-200/60',
-  primary: 'text-blue-600 bg-blue-50/80 border border-blue-200/60',
-  violet: 'text-purple-600 bg-purple-50/80 border border-purple-200/60',
-  neutral: 'text-slate-500 bg-slate-50/90 border border-slate-200/60',
+  ok: 'tone-ok',
+  bad: 'tone-bad',
+  warn: 'tone-warn',
+  info: 'tone-info',
+  primary: 'tone-info',
+  violet: 'tone-violet',
+  neutral: 'tone-neutral',
 }
 
 export function toneClass(tone) {
@@ -279,8 +344,7 @@ export function attributeText(value) {
 }
 
 export function formatScore(value, digits = 1) {
-  if (value === undefined || value === null || Number.isNaN(Number(value))) return '—'
-  return Number(value).toFixed(digits)
+  return scoreValue(value)?.toFixed(digits) ?? '—'
 }
 
 export function formatPercent(value) {
@@ -367,16 +431,19 @@ const HEARTBEAT_STALE_SECONDS = 90
 // 阶段不是终态判断依据，调用方仍应以 task.status 为准。
 export function taskProgress(task) {
   if (!task || task.status === 'succeeded' || task.status === 'failed') return null
-  const counts = []
-  if (Number(task.total_files) > 0) counts.push(`${task.completed_files ?? 0}/${task.total_files} 个文件`)
-  if (Number(task.total_items) > 0) counts.push(`${task.completed_items ?? 0}/${task.total_items} 个检查项`)
+  const progress = [
+    { label: '文件', completed: task.completed_files, total: task.total_files },
+    { label: '检查项', completed: task.completed_items, total: task.total_items },
+  ].filter(row => Number.isInteger(row.total) && row.total > 0
+    && Number.isInteger(row.completed) && row.completed >= 0 && row.completed <= row.total)
   const heartbeatAt = task.heartbeat_at ? new Date(task.heartbeat_at) : null
   const heartbeatAge = heartbeatAt && !Number.isNaN(heartbeatAt.getTime())
     ? Math.round((Date.now() - heartbeatAt.getTime()) / 1000)
     : null
   return {
     phaseLabel: task.phase_label || '',
-    counts: counts.join(' · '),
+    parts: progress,
+    counts: progress.map(row => `${row.completed}/${row.total} 个${row.label}`).join(' · '),
     currentFile: task.current_file || '',
     heartbeatAgo: formatAgo(task.heartbeat_at),
     heartbeatStale: task.status === 'running' && heartbeatAge !== null && heartbeatAge > HEARTBEAT_STALE_SECONDS,

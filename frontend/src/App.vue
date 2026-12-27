@@ -1,5 +1,6 @@
 <template>
   <div class="relative flex h-dvh overflow-hidden bg-[color:var(--color-canvas)]">
+    <a class="skip-link" href="#workspace" @click.prevent="workspace?.focus()">跳到主内容</a>
     <SideNav
       :groups="navGroups"
       :active="activeNav"
@@ -11,28 +12,27 @@
       @go-home="handleNav('overview')"
     >
       <template #footer="{ collapsed }">
-        <button
+        <Button variant="ghost"
           type="button"
-          class="nav-item mb-2 w-full text-left"
-          :class="collapsed ? 'justify-center px-0' : ''"
+          class="nav-item relative mb-2 min-h-10 w-full text-left"
+          :class="collapsed ? 'justify-center px-0' : 'justify-start gap-3'"
           :data-active="activeNav === 'settings'"
           :aria-current="activeNav === 'settings' ? 'page' : undefined"
+          :aria-label="collapsed ? '系统设置' : undefined"
           :title="collapsed ? '系统设置' : undefined"
           @click="handleNav('settings')"
         >
-          <Settings :size="17" class="shrink-0" />
+          <Settings aria-hidden="true" :size="17" class="shrink-0" />
           <span v-if="!collapsed">系统设置</span>
-        </button>
-        <div v-if="!collapsed" class="rounded-[var(--radius-card)] bg-[#f8f9fb] p-3">
-          <p class="text-xs font-semibold text-[color:var(--color-ink-soft)]">多域预审工作台</p>
-          <p class="mt-0.5 text-[0.68rem] leading-4 text-[color:var(--color-muted)]">上传 ZIP 并选择审核类别，自动识别系统、生成报告并归档轮次。</p>
-        </div>
+        </Button>
       </template>
     </SideNav>
 
     <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
       <TopBar
+        :wide="wideWorkspace"
         :breadcrumbs="breadcrumbs"
+        :nav-open="navOpen"
         :can-go-back="canGoBack"
         :loading="systemsLoading"
         :username="username"
@@ -74,40 +74,44 @@
             </p>
           </div>
         </div>
-        <button type="button" class="btn h-8 w-full shrink-0 px-3 text-xs sm:w-auto" @click="uploadOpen = true">
+        <Button type="button" variant="outline" size="sm" class="w-full sm:w-auto" @click="uploadOpen = true">
           {{ uploadAwaitingConfirmation && uploadConfirmation.canContinue ? '去确认' : '查看上传' }}
-        </button>
+        </Button>
       </div>
 
-      <main class="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+      <main id="workspace" ref="workspace" tabindex="-1" class="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         <div
-          class="mx-auto w-full max-w-[1600px] min-w-0 px-3 py-4 sm:px-4 sm:py-5 lg:px-7"
+          class="mx-auto w-full min-w-0 px-3 py-4 sm:px-4 sm:py-5 lg:px-6 lg:py-6"
+          :class="{ 'flex min-h-full flex-col': tablePage, 'max-w-[1680px]': !wideWorkspace }"
         >
-        <Transition :name="transitionName" mode="out-in">
           <div
-            :key="activeNav + (activeNav === 'system' ? `-${systemId || 'none'}` : '')"
-            class="flex min-w-0 flex-col gap-5"
+            ref="workspacePage"
+            :key="workspaceKey"
+            class="flex min-w-0 flex-col gap-4"
+            :class="{ 'flex-auto': tablePage }"
           >
-            <!-- 概览 -->
+            <!-- 审核工作台 -->
             <template v-if="activeNav === 'overview'">
-              <div class="flex items-center justify-between gap-3">
-                <div>
-                  <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">概览</h1>
-                  <p class="mt-1 text-sm text-[color:var(--color-muted)]">全部在管系统、审核结论与任务进度总览。</p>
-                </div>
-              </div>
               <OverviewView
                 :systems="systems"
+                :lists="workbenchLists"
+                :group="workbench.currentGroup.value"
+                @choose="workbench.choose"
                 :active-tasks="activeReviewTasks"
                 :recent-tasks="recentReviewTasks"
-                :tasks-error="reviewTasksError"
-                :tasks-loading="reviewTasksLoading"
+                :active-error="activeReviewTasksError"
+                :recent-error="recentReviewTasksError"
+                :terminal-error="terminalReviewError"
+                :active-loading="activeReviewTasksLoading"
+                :recent-loading="recentReviewTasksLoading"
+                :systems-error="systemsError"
+                @refresh-systems="loadSystems()"
                 :systems-loading="systemsLoading"
                 @go="handleNav"
-                @open-system="openSystem"
+                @turn="workbench.turn"
+                @visit="visitWorkbench"
                 @drill-systems="drillToSystems"
-                @quick-view="openQuickDrawer"
-                @view-task-report="viewTaskReport"
+                @view-task-report="openWorkbenchReport"
                 @refresh-tasks="refreshTaskLists"
               />
             </template>
@@ -116,41 +120,58 @@
             <template v-else-if="activeNav === 'systems'">
               <SystemsView
                 :systems="systems"
-                :query="query"
+                :state="registerState"
+                :rows="registerRows"
+                :ordered="registerOrder"
                 :loading="systemsLoading"
-                :initial-preset="systemsPreset"
-                @open-system="openSystem"
-                @quick-view="openQuickDrawer"
-                @open-rectification="openSystemRectification"
+                :error="systemsError"
+                :restore-target="registerTarget"
+                @change="changeRegister"
+                @restored="registerTarget = null"
+                @refresh="loadSystems()"
+                @open-system="openSystem($event, registerOrder)"
+                @quick-view="openQuickDrawer($event, registerOrder)"
+                @open-rectification="openSystemRectification($event, registerOrder)"
                 @upload="openUpload('new')"
               />
             </template>
 
-            <!-- 交维总进度 (全局时间线) -->
+            <!-- 每个系统只占一行，历史事件在系统的交维进度内。 -->
             <template v-else-if="activeNav === 'milestones'">
               <div>
-                <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">交维总进度</h1>
-                <p class="mt-1 text-sm text-[color:var(--color-muted)]">追踪所有在管系统材料投递、自动审核及 AI 进度洞察时间线。</p>
+                <h1 class="page-title">交维总进度</h1>
+                <p class="mt-1 text-sm text-muted-foreground">按系统查看各材料域的审核结论与任务状态。</p>
               </div>
-              <MilestoneView
-                :is-global="true"
-                @open-run="openMilestoneRun"
-                @quick-view-system="openQuickDrawerByRef"
+              <MilestoneOverview
+                :systems="systems"
+                :loading="systemsLoading"
+                :error="systemsError"
+                :navigation="milestoneNavigation"
+                @open-system="enterSystem($event.id, $event)"
+                @quick-view="openQuickDrawer($event.system, $event.ordered)"
+                @refresh="loadSystems()"
               />
             </template>
 
             <!-- 审核任务 -->
             <template v-else-if="activeNav === 'tasks'">
               <div>
-                <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">审核任务</h1>
+                <h1 class="page-title">审核任务</h1>
                 <p class="mt-1 text-sm text-[color:var(--color-muted)]">后台审核任务的排队与完成情况。</p>
               </div>
               <TasksView
+                v-model:terminal-filter="taskFilter"
                 :active-tasks="activeReviewTasks"
                 :recent-tasks="recentReviewTasks"
-                :error="reviewTasksError"
-                :loading="reviewTasksLoading"
+                :active-error="activeReviewTasksError"
+                :recent-error="recentReviewTasksError"
+                :terminal-error="terminalReviewError"
+                :active-loading="activeReviewTasksLoading"
+                :recent-loading="recentReviewTasksLoading"
+                @refresh="refreshTaskLists"
+                @view-rectification="viewTaskReport($event, 'rectification')"
                 @view-report="viewTaskReport"
+                @view-contacts="viewTaskContacts"
                 @resubmit="resubmitTask"
               />
             </template>
@@ -158,22 +179,17 @@
             <!-- 负责人列表 -->
             <template v-else-if="activeNav === 'contacts_book'">
               <div>
-                <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">负责人列表</h1>
-                <p class="mt-1 text-sm text-[color:var(--color-muted)]">维护全局可复用的系统通知负责人，支持快速导入到各系统与投递材料表单。</p>
+                <h1 class="page-title">负责人列表</h1>
+                <p class="mt-1 text-sm text-[color:var(--color-muted)]">统一维护联系方式，核对历史记录并查看关联的系统。</p>
               </div>
               <AddressBookView
+                @open-system="enterSystem($event, { tab: 'contacts' })"
                 @notify="showToast"
               />
             </template>
 
             <!-- 纳管工作量 -->
-            <template v-else-if="activeNav === 'workload'">
-              <div>
-                <h1 class="text-xl font-bold tracking-tight text-[color:var(--color-ink)]">纳管工作量</h1>
-                <p class="mt-1 text-sm text-[color:var(--color-muted)]">查看 OS 纳管与中间件纳管的维护工作汇总及预估工作量。</p>
-              </div>
-              <WorkloadView />
-            </template>
+            <WorkloadView v-else-if="activeNav === 'workload'" />
 
             <SettingsView
               v-else-if="activeNav === 'settings'"
@@ -187,22 +203,27 @@
             <template v-else>
               <template v-if="selectedSystem">
                 <SystemHeader
+                  :resolving="resolvingHistory"
+                  :unavailable="resolvingHistory || !!detailError"
                   :system="selectedSystem"
                   :run="isAggregate ? null : selectedRun"
                   :runs="runs"
                   :aggregate="isAggregate"
                   :scope="reviewScope"
                   :summary="reviewSummary"
-                  :busy="reviewSubmitting || forcePassSubmitting"
+                  :busy="reviewSubmitting || forcePassSubmitting || forcePassConfirming || !!pendingDecision || !!detailError || runsLoading || !!systemsError"
                   :save-alias="saveAlias"
-                  @back="handleNav('systems')"
+                  :source-label="NAV_LABELS[sourceNav]"
+                  :position="position"
+                  @step="stepSystem"
+                  @back="goBack"
                   @manual-pass="beginForcePass"
                   @full-review="openUpload('full', uploadDomainForActions)"
                   @recheck="openUpload('recheck', uploadDomainForActions)"
                 />
 
                 <ReviewScopeBar
-                  v-if="scopeBarVisible"
+                  v-if="scopeBarVisible && !detailError && !resolvingHistory"
                   :scope="reviewScope"
                   :options="reviewScopeOptions"
                   :aggregate="isAggregate"
@@ -212,162 +233,199 @@
                   @aggregate="showAggregate"
                 />
 
-                <p v-if="systemsError" class="card p-4 text-sm text-[color:var(--color-bad)]">{{ systemsError }}</p>
+                <Alert v-if="systemsError || detailError" variant="destructive" class="flex flex-wrap items-center justify-between gap-3">
+                  <span class="min-w-0 flex-1">{{ systemsError || detailError }}</span>
+                  <Button type="button" variant="outline" size="sm" :disabled="systemsLoading || runsLoading" @click="refreshAll">重新加载系统</Button>
+                  <Button v-if="missingRound" type="button" variant="outline" size="sm" :disabled="systemsLoading || runsLoading" @click="stepSystem(systemId)">查看最新结果</Button>
+                </Alert>
+                <Alert v-if="pendingDecision && !resolvingHistory && !detailError" variant="info" class="flex flex-wrap items-center justify-between gap-3" role="status">
+                  <span>{{ pendingDecision.name }} 人工确认已生效，{{ forcePassSubmitting ? '正在刷新审核结果…' : '最新结果尚未加载，请刷新查看。' }}</span>
+                  <Button type="button" variant="outline" :disabled="forcePassSubmitting" @click="refreshCommittedDecision(pendingDecision)">刷新审核结果</Button>
+                </Alert>
 
-                <Transition name="fade-up">
-                  <div v-if="forcePassConfirming" class="card border-amber-300/80 bg-amber-50/90 p-4">
-                    <p class="text-sm font-semibold text-amber-900">确认将 {{ reviewDomainLabel(forcePassTarget?.domain) }} 人工确认为通过？</p>
-                    <p class="mt-1 text-sm leading-6 text-amber-800/90">仅该材料域会追加一轮「人工确认通过」，检查项分数保留该域上一轮结果，并向已启用通知的负责人发送审核邮件。</p>
-                    <p v-if="forcePassError" class="mt-2 text-sm text-[color:var(--color-bad)]">{{ forcePassError }}</p>
-                    <div class="mt-3 flex flex-wrap gap-2">
-                      <button type="button" class="btn btn-primary" :disabled="forcePassSubmitting" @click="confirmForcePass">
-                        {{ forcePassSubmitting ? '确认中…' : '确认通过并通知负责人' }}
-                      </button>
-                      <button type="button" class="btn" :disabled="forcePassSubmitting" @click="cancelForcePass">取消</button>
-                    </div>
+                <Alert v-if="forcePassConfirming" variant="warning" role="group" aria-label="人工确认" class="block">
+                  <p class="text-sm font-semibold text-amber-900">确认将 {{ forcePassTarget?.name }} · {{ reviewDomainLabel(forcePassTarget?.domain) }} · 第 {{ forcePassTarget?.runNo }} 轮人工确认为通过？</p>
+                  <p class="mt-1 text-sm leading-6 text-amber-800/90">仅该材料域会追加一轮「人工确认通过」，检查项分数保留该域上一轮结果，并向已启用通知的负责人发送审核邮件。</p>
+                  <label v-if="!forcePassStale" class="mt-3 block max-w-2xl text-sm">
+                    <span class="font-medium">确认说明</span>
+                    <Textarea
+                      v-model="forcePassReason" class="mt-1 resize-y" rows="2"
+                      aria-label="确认说明" aria-describedby="manual-reason-help" required maxlength="500"
+                      placeholder="说明核对了哪些依据，以及本次人工通过的原因" :disabled="forcePassSubmitting"
+                    />
+                    <span id="manual-reason-help" class="text-xs text-[color:var(--color-muted)]">仅供平台管理员核对，最多 500 字。请勿填写口令等敏感信息。</span>
+                  </label>
+                  <p v-if="forcePassError" role="alert" class="mt-2 text-sm text-[color:var(--color-bad)]">{{ forcePassError }}</p>
+                  <div class="mt-3 flex flex-wrap gap-2">
+                    <Button v-if="forcePassStale" type="button" :disabled="forcePassSubmitting" @click="reloadDecision">刷新审核结果</Button>
+                    <Button v-else type="button" :disabled="forcePassSubmitting || !forcePassReason.trim()" @click="confirmForcePass">
+                      {{ forcePassSubmitting ? '确认中…' : '确认通过并通知负责人' }}
+                    </Button>
+                    <Button type="button" variant="outline" :disabled="forcePassSubmitting" @click="cancelForcePass">取消</Button>
                   </div>
-                </Transition>
+                </Alert>
 
                 <RoundStrip
+                  v-if="!detailError && !resolvingHistory"
                   :rounds="visibleRuns"
                   :active-id="isAggregate ? null : runId"
                   :loading="runsLoading"
                   @select="openRound"
                 />
 
-                <div class="card overflow-hidden">
-                  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[color:var(--color-hair)] px-4 py-2.5">
-                    <nav class="flex min-w-0 flex-1 overflow-x-auto" aria-label="系统工作区">
-                      <button
-                        v-for="tab in tabs"
-                        :key="tab.key"
-                        type="button"
-                        class="flex h-9 shrink-0 items-center gap-1.5 rounded-[var(--radius-ctl)] px-2.5 text-sm font-semibold transition-colors sm:px-3"
-                        :class="activeTab === tab.key
-                          ? 'bg-[color:var(--color-primary-soft)] text-[color:var(--color-primary-dark)]'
-                          : 'text-[color:var(--color-muted)] hover:bg-[#f2f4f7] hover:text-[color:var(--color-ink)]'"
-                        @click="openTab(tab.key)"
-                      >
-                        <component :is="tab.icon" :size="15" />
-                        {{ tab.label }}
-                        <span v-if="tab.key === 'rectification' && rectificationCount" class="num ml-0.5 rounded-full bg-[color:var(--color-bad-soft)] px-1.5 text-[0.68rem] font-semibold text-[color:var(--color-bad)]">{{ rectificationCount }}</span>
-                      </button>
-                    </nav>
-                    <!-- 报告导出是按轮次生成的：聚合视图没有可导出的单轮报告，先让用户选一轮 -->
-                    <ReportMenu
-                      v-if="activeTab === 'report'"
-                      class="shrink-0"
-                      :class="(isAggregate || !runId) && 'max-sm:hidden'"
-                      :disabled="isAggregate || !runId"
-                      :title="isAggregate ? '报告按轮次导出，请在「审核历史」里点选一轮后再下载' : ''"
-                      :downloading="downloading"
-                      :context-key="runId || ''"
-                      @download="downloadReport"
-                    />
-                  </div>
-
-                  <p v-if="downloadError" class="border-b border-[color:var(--color-hair)] bg-[color:var(--color-bad-soft)] px-4 py-2 text-sm text-[color:var(--color-bad)]">{{ downloadError }}</p>
-                  <p v-if="reportError" class="border-b border-[color:var(--color-hair)] bg-[color:var(--color-bad-soft)] px-4 py-2 text-sm text-[color:var(--color-bad)]">{{ reportError }}</p>
-
-                  <!-- 聚合视图有自己的骨架屏，这里的轮次报告骨架只在单轮模式下用 -->
-                  <div v-if="reportLoading && !report && !isAggregate" class="space-y-3 p-3 sm:p-5">
-                    <div v-for="n in 4" :key="n" class="loading-pulse h-16 rounded-[var(--radius-ctl)] bg-[#f1f3f6]" />
-                  </div>
-                  <Transition v-else name="fade-up" mode="out-in">
-                    <div :key="`${activeTab}-${reviewMode}`" class="min-w-0 p-3 sm:p-5" :class="reportLoading && !isAggregate && 'opacity-60 transition-opacity'">
-                      <AggregateReportView
-                        v-if="activeTab === 'report' && isAggregate"
-                        :scope="reviewScope"
-                        :summary="reviewSummary"
-                        :items="reviewItems"
-                        :items-total="reviewItemsTotal"
-                        :items-limit="reviewItemsLimit"
-                        :items-status="reviewItemsStatus"
-                        :items-loading="reviewItemsLoading"
-                        :items-error="reviewItemsError"
-                        :loading="reviewSummaryLoading"
-                        :error="reviewSummaryError"
-                        :page-index="reviewPageIndex"
-                        :page-count="reviewPageCount"
-                        :rounds="runs"
-                        @open-item="openEvidence"
-                        @open-fields="openFields"
-                        @open-run="openRound"
-                        @change-status="changeReviewItemStatus"
-                        @change-page="changeReviewPage"
-                        @refresh="ensureReviewLoaded"
-                      />
-                      <ReportView
-                        v-else-if="activeTab === 'report'"
-                        :report="report"
-                        :run="selectedRun"
-                        :run-id="runId"
-                        :rounds="runs"
-                        :system="selectedSystem"
-                        :focus-item="reportFocusItem"
-                        @open-item="openEvidence"
-                        @open-fields="openFields"
-                      />
-                      <ExtractedView
-                        v-else-if="activeTab === 'extracted'"
-                        :system-id="systemId"
-                        :run-id="isAggregate ? null : runId"
-                        :review-domain="panelReviewDomain"
-                        :review-domains="selectedSystem?.review_domains || []"
-                        :rounds="runs"
-                        :refresh-key="dataEpoch"
-                      />
-                      <MonitorCommandsView
-                        v-else-if="activeTab === 'monitor'"
-                        :system-id="systemId"
-                        :run-id="isAggregate ? null : runId"
-                        :review-domain="panelReviewDomain"
-                        :rounds="runs"
-                        :refresh-key="dataEpoch"
-                      />
-                      <!-- 整改项只存在于单轮报告里：聚合视图下先引导用户选一轮，避免看到空列表 -->
-                      <template v-else-if="activeTab === 'rectification'">
-                        <div v-if="isAggregate" class="rounded-[var(--radius-card)] border border-dashed border-slate-300/80 bg-white/60 p-10 text-center">
-                          <p class="text-sm font-semibold text-[color:var(--color-ink)]">聚合视图不汇总整改项</p>
-                          <p class="mx-auto mt-1 max-w-md text-sm text-[color:var(--color-muted)]">整改项按轮次生成。请在「审核历史」里点选一轮，查看该轮的整改清单。</p>
-                        </div>
-                        <RectificationView
-                          v-else
-                          :report="report"
-                          :run-id="runId"
-                          :can-recheck="canRecheckSelectedRun"
-                          @open-item="openEvidence"
-                          @open-fields="openFields"
-                          @recheck="openUpload('recheck', uploadDomainForActions, selectedSystem?.display_name || selectedSystem?.system_name || '')"
-                        />
-                      </template>
-                      <ContactsView
-                        v-else-if="activeTab === 'contacts'"
-                        :items="contactItems"
-                        :loading="contactsLoading"
-                        :save-contacts="saveContactsHandler"
-                      />
-                      <MilestoneView
-                        v-else-if="activeTab === 'progress'"
-                        :system-id="systemId"
-                        :system-name="selectedSystem?.display_name || selectedSystem?.system_name || ''"
-                        :review-domain="panelReviewDomain"
-                        :refresh-key="dataEpoch"
-                        @open-run="openMilestoneRun"
+                <Card v-if="!detailError && !resolvingHistory" class="gap-0 py-0">
+                  <Tabs
+                    :model-value="activeTab"
+                    activation-mode="manual"
+                    class="min-w-0 gap-0"
+                    @update:model-value="activateWorkspaceTab"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-3 py-2">
+                      <div ref="tabScroll" class="min-w-0 flex-1 overflow-x-auto">
+                        <TabsList aria-label="系统工作区" class="bg-transparent">
+                          <TabsTrigger v-for="tab in tabs" :key="tab.key" :value="tab.key"
+                            class="shrink-0 px-2.5 font-semibold text-muted-foreground hover:bg-muted data-active:bg-accent data-active:text-accent-foreground sm:px-3">
+                            <component :is="tab.icon" aria-hidden="true" />
+                            {{ tab.label }}
+                            <Badge v-if="tab.key === 'rectification' && rectificationCount" variant="bad" class="num">{{ rectificationCount }}</Badge>
+                          </TabsTrigger>
+                        </TabsList>
+                      </div>
+                      <!-- 报告导出是按轮次生成的：聚合视图没有可导出的单轮报告，先让用户选一轮 -->
+                      <ReportMenu
+                        v-if="activeTab === 'report'"
+                        class="shrink-0"
+                        :class="(isAggregate || !runId) && 'max-sm:hidden'"
+                        :disabled="!downloadContext"
+                        :title="isAggregate ? '报告按轮次导出，请在「审核历史」里点选一轮后再下载' : ''"
+                        :downloading="downloading"
+                        :context-key="runId || ''"
+                        @download="downloadReport"
                       />
                     </div>
-                  </Transition>
-                </div>
+                    <TabsContent :key="activeTab" :value="activeTab" data-system-panel class="min-w-0">
+                      <Alert v-if="downloadError" variant="destructive">{{ downloadError }}</Alert>
+                      <Alert v-if="reportError && !isAggregate && ['report', 'rectification'].includes(activeTab)" variant="destructive" class="flex flex-wrap items-center justify-between gap-3">
+                        {{ reportError }}
+                        <Button type="button" variant="outline" size="sm" @click="ensureSelectedReport">重新加载报告</Button>
+                      </Alert>
+
+                      <!-- 聚合视图有自己的骨架屏，这里的轮次报告骨架只在单轮模式下用 -->
+                      <div v-else-if="(runsLoading || (reportLoading && !report && !isAggregate)) && ['report', 'rectification'].includes(activeTab)" class="space-y-3 p-3 sm:p-5">
+                        <Skeleton v-for="n in 4" :key="n" class="h-16" />
+                      </div>
+                      <template v-else>
+                        <div :key="`${activeTab}-${reviewMode}`" data-panel-body class="min-w-0 p-3 sm:p-5" :class="reportLoading && !isAggregate && 'opacity-60'">
+                          <AggregateReportView
+                            v-if="activeTab === 'report' && isAggregate"
+                            :scope="reviewScope"
+                            :summary="reviewSummary"
+                            :items="reviewItems"
+                            :items-total="reviewItemsTotal"
+                            :items-limit="reviewItemsLimit"
+                            :items-status="reviewItemsStatus"
+                            :items-loading="reviewItemsLoading"
+                            :items-error="reviewItemsError"
+                            :loading="reviewSummaryLoading"
+                            :error="reviewSummaryError"
+                            :page-index="reviewPageIndex"
+                            :rounds="runs"
+                            @open-item="openEvidence"
+                            @open-fields="openFields"
+                            @open-run="openRound"
+                            @change-status="changeReviewItemStatus"
+                            @change-page="changeReviewPage"
+                            @refresh="refreshAll"
+                          />
+                          <ReportView
+                            v-else-if="activeTab === 'report'"
+                            :key="runId"
+                            :report="report"
+                            :run="selectedRun"
+                            :run-id="runId"
+                            :rounds="runs"
+                            :system="selectedSystem"
+                            :focus-item="reportFocusItem"
+                            @open-item="openEvidence"
+                            @open-fields="openFields"
+                          />
+                          <ExtractedView
+                            v-else-if="activeTab === 'extracted'"
+                            :system-id="systemId"
+                            :run-id="isAggregate ? null : runId"
+                            :review-domain="panelReviewDomain"
+                            :review-domains="selectedSystem?.review_domains || []"
+                            :rounds="runs"
+                            :refresh-key="dataEpoch"
+                          />
+                          <MonitorCommandsView
+                            v-else-if="activeTab === 'monitor'"
+                            :system="selectedSystem"
+                            :system-id="systemId"
+                            :run-id="isAggregate ? null : runId"
+                            :review-domain="panelReviewDomain"
+                            :rounds="runs"
+                            :refresh-key="dataEpoch"
+                          />
+                          <template v-else-if="activeTab === 'rectification'">
+                            <RectificationDomains
+                              v-if="isAggregate"
+                              :system="selectedSystem"
+                              :runs="runs"
+                              @open-run="openRound"
+                            />
+                            <RectificationView
+                              v-else
+                              :system="selectedSystem"
+                              :run="selectedRun"
+                              :is-latest="selectedRunIsDomainLatest"
+                              :report="report"
+                              :run-id="runId"
+                              :can-recheck="canRecheckSelectedRun"
+                              @open-item="openEvidence"
+                              @open-fields="openFields"
+                              @recheck="openUpload('recheck', uploadDomainForActions, selectedSystem?.display_name || selectedSystem?.system_name || '')"
+                            />
+                          </template>
+                          <ContactsView
+                            v-else-if="activeTab === 'contacts'"
+                            :key="systemId"
+                            :items="contactItems"
+                            :loading="contactsLoading"
+                            :draft="contactDraft"
+                            :load-error="contactError"
+                            :save-error="contactSaveError"
+                            :save-contacts="saveContactsHandler"
+                            :restore-legacy="restoreLegacyContacts"
+                            @edit="editContacts"
+                            @discard="discardContacts"
+                            @reload="loadContactsTab"
+                          />
+                          <MilestoneView
+                            v-else-if="activeTab === 'progress'"
+                            :system="selectedSystem"
+                            :runs="runs"
+                            @refresh="loadSystems({ withDetail: true })"
+                            :system-id="systemId"
+                            :system-name="selectedSystem?.display_name || selectedSystem?.system_name || ''"
+                            :review-domain="panelReviewDomain"
+                            :refresh-key="dataEpoch"
+                            @open-run="openMilestoneRun"
+                          />
+                        </div>
+                      </template>
+                    </TabsContent>
+                  </Tabs>
+                </Card>
               </template>
 
-              <div v-else class="card p-10 text-center">
+              <Card v-else class="items-center gap-0 p-10 text-center">
                 <p class="text-sm font-semibold text-[color:var(--color-ink)]">还没有可查看的系统</p>
                 <p class="mx-auto mt-1 max-w-md text-sm text-[color:var(--color-muted)]">从系统登记簿选择一个系统，或投递新的交维材料 ZIP 建立台账。</p>
-                <button type="button" class="btn btn-primary mt-4" @click="openUpload('new')">投递材料</button>
-              </div>
+                <Button type="button" class="mt-4" @click="openUpload('new')">投递材料</Button>
+              </Card>
             </template>
           </div>
-        </Transition>
         </div>
       </main>
     </div>
@@ -377,24 +435,35 @@
       :domain="uploadChecklistDomain"
       :action="uploadChecklistAction"
       :source-domain="uploadChecklistSourceDomain"
+      :system-name="uploadChecklistName"
+      :replacement="replacementScope"
+      :continuation="Boolean(uploadConfirmation?.replacement)"
+      @stale="staleReplacement"
       @confirm="confirmUploadChecklist"
-      @open-templates="uploadTemplateOpen = true"
+      @open-templates="openTemplates(uploadChecklistDomain)"
     />
 
     <!-- 层级固定为 上传弹窗 80 < 自检弹窗 90 < 模板下载 92，不依赖挂载顺序。 -->
     <MaterialTemplateModal
       v-model="uploadTemplateOpen"
+      :domain="uploadTemplateDomain"
       @notify="showToast"
     />
 
     <UploadModal
-      v-model="uploadOpen"
+      :model-value="uploadOpen && !interactionPaused"
+      @update:model-value="uploadOpen = $event"
       :mode="uploadMode"
       :system="uploadMode === 'new' ? null : uploadSystem || selectedSystem"
       :loading="reviewSubmitting"
       :preparing="uploadPreparing"
       :recovery-required="uploadRecoveryRequired"
+      :previous-cancellable="previousUploadCancellable"
+      :checking-previous="checkingPreviousUpload"
+      @check-previous="recoverUploadSession()"
+      :changed-basis="changedBasis"
       :error-message="uploadError"
+      :invalid-contact-ids="uploadInvalidContactIds"
       :progress="uploadProgress"
       :uploaded-bytes="uploadedBytes"
       :upload-status="uploadStatus"
@@ -406,6 +475,7 @@
       :initial-system-name="uploadSystemName"
       :initial-domain-action="uploadInitialDomainAction"
       :initial-source-domain="uploadInitialSourceDomain"
+      @open-templates="openTemplates"
       @submit-file="handleUpload"
       @cancel-upload="cancelUpload"
       @cancel-previous="recoverUploadSession(true)"
@@ -420,6 +490,7 @@
       :suspended="Boolean(evidenceItem || fieldsItem || uploadOpen || uploadChecklistOpen || uploadTemplateOpen || paletteOpen)"
       @close="quickDrawerOpen = false"
       @select-system="quickDrawerSystemId = $event?.id ?? null"
+      @history-changed="loadSystems()"
       @open-detail="handleQuickDrawerOpenDetail"
       @open-item="openEvidence"
       @open-fields="openFields"
@@ -438,6 +509,7 @@
 
     <!-- 聚合视图的检查项来自各域最新轮次，证据要按该项自己所属的轮次查，不能借用当前选中的轮次 -->
     <EvidenceDrawer
+      ref="evidenceReader"
       :open="Boolean(evidenceItem)"
       :run-id="evidenceRunId"
       :item="evidenceItem"
@@ -450,49 +522,65 @@
       @close="fieldsItem = null"
     />
 
-    <!-- 全局轻量毛玻璃 Toast 提醒卡片 -->
+    <!-- 全局操作反馈 -->
     <Teleport to="body">
-      <Transition name="fade-up">
-        <div
-          v-if="toast"
-          class="glass-panel fixed inset-x-3 bottom-4 z-[95] flex max-w-none items-center gap-3.5 rounded-2xl border border-white/90 p-3.5 shadow-[var(--shadow-pop)] sm:inset-x-auto sm:right-6 sm:bottom-6 sm:max-w-md"
-        >
-          <span class="chip h-9 w-9 shrink-0" :class="toneClass(toast.tone)">
-            <component :is="toast.icon" :size="18" />
-          </span>
-          <div class="min-w-0 pr-2">
-            <p class="text-sm font-semibold text-slate-800">{{ toast.title }}</p>
-            <p class="mt-0.5 text-xs text-slate-500 leading-normal">{{ toast.message }}</p>
-          </div>
-          <button
-            v-if="toast.action"
-            type="button"
-            class="btn btn-primary h-8 shrink-0 px-3 text-xs"
-            @click="toast.action.handler"
-          >
-            {{ toast.action.label }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-ghost h-7 w-7 shrink-0 p-0 text-slate-400 hover:text-slate-600"
-            aria-label="关闭提示"
-            @click="toast = null"
-          >
-            <X :size="15" />
-          </button>
+      <Alert
+        v-if="toast && !interactionPaused"
+        :role="toast.tone === 'bad' ? 'alert' : 'status'"
+        :data-toast-tone="toast.tone"
+        class="fixed inset-x-3 bottom-4 z-[95] flex w-auto max-w-none items-center gap-3 p-3.5 shadow-[var(--shadow-pop)] sm:inset-x-auto sm:right-6 sm:bottom-6 sm:max-w-md"
+      >
+        <span class="chip h-9 w-9 shrink-0" :class="toneClass(toast.tone)">
+          <component :is="toast.icon" :size="18" aria-hidden="true" />
+        </span>
+        <div class="min-w-0 flex-1 break-words pr-2">
+          <p class="text-sm font-semibold text-slate-800">{{ toast.title }}</p>
+          <AlertDescription class="mt-0.5 text-xs leading-normal">{{ toast.message }}</AlertDescription>
         </div>
-      </Transition>
+        <Button
+          v-if="toast.action"
+          type="button"
+          size="sm"
+          @click="toast.action.handler"
+        >
+          {{ toast.action.label }}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost" size="icon-sm"
+          aria-label="关闭提示"
+          @click="toast = null"
+        >
+          <X data-icon="inline-start" />
+        </Button>
+      </Alert>
     </Teleport>
   </div>
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useReportDownloads } from './composables/useReportDownloads'
+import { useTaskListNavigation } from './composables/useTaskListNavigation'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Card } from '@/components/ui/card'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useSystemRegister } from './composables/useSystemRegister'
+import { useWorkbench } from './composables/useWorkbench'
+import { matchesFailedDomain } from './components/overview/workbench'
+import { useWorkspaceNavigation } from './composables/useWorkspaceNavigation'
+import { useWorkspaceMotion } from './composables/useWorkspaceMotion'
+import { resolveSequence, systemIds } from './lib/systemSequence'
 import {
   Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
-  ListTodo, Users, SquareTerminal, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Calculator, Settings, FileWarning, LoaderCircle,
+  ListTodo, Users, SquareTerminal, CircleAlert, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Calculator, Settings, FileWarning, LoaderCircle,
 } from 'lucide-vue-next'
 import SideNav from './components/layout/SideNav.vue'
+import ViewLoadState from './components/layout/ViewLoadState.vue'
 import TopBar from './components/layout/TopBar.vue'
 import CommandPalette from './components/layout/CommandPalette.vue'
 import OverviewView from './components/overview/OverviewView.vue'
@@ -503,13 +591,9 @@ import ReviewScopeBar from './components/systems/ReviewScopeBar.vue'
 import RoundStrip from './components/systems/RoundStrip.vue'
 import AggregateReportView from './components/report/AggregateReportView.vue'
 import ReportView from './components/views/ReportView.vue'
-import MonitorCommandsView from './components/views/MonitorCommandsView.vue'
-import RectificationView from './components/views/RectificationView.vue'
+import { rectificationDomains } from './lib/rectificationDomains'
 import ContactsView from './components/views/ContactsView.vue'
-import MilestoneView from './components/views/MilestoneView.vue'
-import TasksView from './components/views/TasksView.vue'
-import AddressBookView from './components/views/AddressBookView.vue'
-import WorkloadView from './components/views/WorkloadView.vue'
+import { useMilestoneNavigation } from './composables/useMilestoneNavigation'
 import UploadModal from './components/system/UploadModal.vue'
 import UploadChecklistModal from './components/system/UploadChecklistModal.vue'
 import MaterialTemplateModal from './components/system/MaterialTemplateModal.vue'
@@ -517,29 +601,42 @@ import ReportMenu from './components/report/ReportMenu.vue'
 import EvidenceDrawer from './components/report/EvidenceDrawer.vue'
 import FieldsModal from './components/report/FieldsModal.vue'
 import { useSystems } from './composables/useSystems'
+import { closeTopDialogOnBack } from './composables/useModalFocus'
+import { useContactDrafts } from './composables/useContactDrafts'
 import { useSystemReview } from './composables/useSystemReview'
 import { useReviewTasks } from './composables/useReviewTasks'
-import { SETTINGS_GROUPS, settingsGroupKey } from './composables/useSettings'
-import {
-  downloadReviewRunPdf, downloadReviewRunXlsx, forcePassSystem,
-  createReviewUpload, uploadReviewContent, fetchReviewUpload, cancelReviewUpload, confirmReviewUpload,
-  fetchReviewTask,
-} from './api'
-import { DOMAIN_SCOPE_OPTIONS, readBlobError, readError, readErrorInfo, reviewDomainLabel, reviewDomainOf, taskDomainText, toneClass } from './lib/format'
-import { rememberUploadSession, readUploadSession, forgetUploadSession } from './lib/uploadSession'
+import { SETTINGS_GROUPS } from './composables/useSettings'
+import { forcePassSystem } from './api'
+import { DOMAIN_SCOPE_OPTIONS, readError, reviewDomainLabel, reviewDomainOf, scoreValue, taskDomainText, toneClass } from './lib/format'
+import { useMaterialUpload } from './composables/useMaterialUpload'
 
-defineProps({
+const appProps = defineProps({
+  interactionPaused: { type: Boolean, default: false },
   username: { type: String, default: 'admin' },
 })
+const workspace = ref(null)
 const emit = defineEmits(['change-password', 'logout'])
 
-// 提取台账引入了 vxe-table，体积较大；按需加载，避免拖慢首屏与其它页签。
-const ExtractedView = defineAsyncComponent(() => import('./components/views/ExtractedView.vue'))
-const SettingsView = defineAsyncComponent(() => import('./components/views/SettingsView.vue'))
+// 工作台、登记簿和审核阅读保留即时切换。其他业务页面首次访问时再加载。
+function lazyView(loader) {
+  return defineAsyncComponent({
+    loader, delay: 160, timeout: 30000, loadingComponent: ViewLoadState, errorComponent: ViewLoadState,
+  })
+}
+const TasksView = lazyView(() => import('./components/views/TasksView.vue'))
+const WorkloadView = lazyView(() => import('./components/views/WorkloadView.vue'))
+const AddressBookView = lazyView(() => import('./components/views/AddressBookView.vue'))
+const MilestoneOverview = lazyView(() => import('./components/views/MilestoneOverview.vue'))
+const MilestoneView = lazyView(() => import('./components/views/MilestoneView.vue'))
+const MonitorCommandsView = lazyView(() => import('./components/views/MonitorCommandsView.vue'))
+const RectificationView = lazyView(() => import('./components/views/RectificationView.vue'))
+const RectificationDomains = lazyView(() => import('./components/views/RectificationDomains.vue'))
+const ExtractedView = lazyView(() => import('./components/views/ExtractedView.vue'))
+const SettingsView = lazyView(() => import('./components/views/SettingsView.vue'))
 
 const {
   systems, runs, report, systemId, runId,
-  systemsLoading, runsLoading, reportLoading, systemsError, reportError,
+  systemsLoading, runsLoading, reportLoading, systemsError, runsError, displacedRun, reportError,
   selectedSystem, selectedRun, loadSystems, selectSystem, selectSystemOnly, selectRun, loadRuns, loadReport,
   reportRunId,
   saveAlias: persistAlias, loadContacts, saveContacts, applySystemsRefresh,
@@ -551,17 +648,20 @@ const {
   items: reviewItems, itemsTotal: reviewItemsTotal, itemsLimit: reviewItemsLimit,
   itemsStatus: reviewItemsStatus, itemsLoading: reviewItemsLoading, itemsError: reviewItemsError,
   summaryLoading: reviewSummaryLoading, summaryError: reviewSummaryError,
-  pageIndex: reviewPageIndex, pageCount: reviewPageCount,
+  pageIndex: reviewPageIndex,
   setScope: setSystemReviewScope, syncScope: syncSystemReviewScope, setItemStatus: setSystemReviewItemStatus,
   goToPage: goToSystemReviewPage, reload: reloadSystemReview, clear: clearSystemReview,
 } = useSystemReview()
 
 const {
   activeTasks: activeReviewTasks, recentTasks: recentReviewTasks,
-  tasksError: reviewTasksError, tasksLoading: reviewTasksLoading,
+  activeError: activeReviewTasksError,
+  activeLoading: activeReviewTasksLoading, recentLoading: recentReviewTasksLoading,
+  recentError: recentReviewTasksError, terminalError: terminalReviewError,
   start: startReviewTasks, registerTask: registerReviewTask,
-  refreshActive: refreshActiveReviewTasks, refreshRecent: refreshRecentReviewTasks,
+  pauseTaskRefresh, resumeTaskRefresh, refreshTaskLists,
 } = useReviewTasks({ onTaskTerminal: handleTaskTerminal })
+defineExpose({ pauseTaskRefresh, resumeTaskRefresh })
 
 const tabs = [
   { key: 'report', label: '审核报告', icon: FileBarChart },
@@ -572,33 +672,83 @@ const tabs = [
   { key: 'progress', label: '交维进度', icon: Clock3 },
 ]
 
-const isSettingsPath = (path) => path === '/settings' || path === '/settings/'
-const readSettingsGroup = () => settingsGroupKey(new URLSearchParams(window.location.search).get('group'))
-const activeNav = ref(isSettingsPath(window.location.pathname) ? 'settings' : 'overview')
-const settingsGroup = ref(readSettingsGroup())
-const settingsDirty = ref(false)
-const settingsPending = ref(false)
-let navigationIndex = window.history.state?.settingsNavigation?.index ?? 0
-let navigationUrl = window.location.href
-let restoringNavigation = false
 const activeTab = ref('report')
+const tabScroll = ref(null)
+// 直接从进度、名单等入口跳转时只平移标签栏，保留主阅读区的纵向位置。
+function revealWorkspaceTab() {
+  const strip = tabScroll.value
+  const target = strip?.querySelector('[role="tab"][aria-selected="true"]')
+  if (!target || strip.scrollWidth <= strip.clientWidth) return
+  const view = strip.getBoundingClientRect()
+  const item = target.getBoundingClientRect()
+  if (item.left < view.left) strip.scrollLeft += item.left - view.left - 4
+  else if (item.right > view.right) strip.scrollLeft += item.right - view.right + 4
+}
+watch(activeTab, revealWorkspaceTab, { flush: 'post' })
+watch(tabScroll, (strip, _previous, onCleanup) => {
+  if (!strip) return
+  // 报告晚于页签返回，整改数量和可用宽度可能同时改变。
+  const observer = new ResizeObserver(revealWorkspaceTab)
+  observer.observe(strip)
+  const list = strip.querySelector('[role="tablist"]')
+  if (list) observer.observe(list)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 // 详情页的两种看法：聚合看各域最新一轮（默认），单轮看轮次条里点中的那一轮。
 const reviewMode = ref('aggregate')
-const query = ref('')
-const navOpen = ref(false)
+const register = useSystemRegister(systems)
+const workbench = useWorkbench(systems, workspace)
+const workbenchLists = workbench.lists
+const taskList = useTaskListNavigation(workspace)
+const taskFilter = taskList.filter
+const milestoneNavigation = useMilestoneNavigation(workspace)
+const navigationExtras = { overview: workbench, tasks: taskList, milestones: milestoneNavigation }
+const { state: registerState, rows: registerRows, ordered: registerOrder } = register
+const {
+  activeNav, navOpen, sourceNav, position, registerTarget,
+  settingsGroup, settingsDirty, settingsPending, selectSettingsGroup,
+  navigateTo, handleNav, enterSystem, stepSystem, goBack,
+} = useWorkspaceNavigation({
+  workspace, systems, systemId, register,
+  extraSnapshot: nav => navigationExtras[nav]?.snapshot(),
+  restoreExtra: (state, origin) => navigationExtras[state.nav]?.restore(state.extra, origin),
+  readDetail: () => {
+    if (loadingSelection) return loadingSelection.intent
+    const detail = { tab: activeTab.value, runId: isAggregate.value ? null : runId.value, scope: reviewScope.value }
+    const focus = reportFocusItem.value
+    if (focus && detail.tab === 'report' && detail.runId === focus.runId) {
+      detail.focusItemId = focus.id
+      detail.focusItemName = focus.name
+    }
+    return detail
+  },
+  loadDetail,
+  resetDetail,
+  closeOverlay: closeTopLayer,
+  blocked: () => appProps.interactionPaused || hasBlockingOverlay.value
+    || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'),
+  notify: message => showToast({ title: '系统列表有变化', message, tone: 'warn', icon: Clock3 }),
+})
+
+const workspaceKey = computed(() => activeNav.value === 'system' ? `system-${systemId.value || 'none'}` : activeNav.value)
+const { workspacePage, revealTab } = useWorkspaceMotion(workspaceKey)
+const tablePage = computed(() => ['systems', 'milestones', 'contacts_book'].includes(activeNav.value))
+const wideWorkspace = computed(() => tablePage.value || ['overview', 'workload'].includes(activeNav.value)
+  || (activeNav.value === 'system' && activeTab.value === 'extracted'))
+
+function changeRegister(patch) {
+  registerTarget.value = null
+  register.change(patch)
+}
 const SIDEBAR_COLLAPSED_KEY = 'handover.sidebarCollapsed.v1'
 const sidebarCollapsed = ref((() => {
   try { return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1' } catch { return false }
 })())
 const paletteOpen = ref(false)
-const systemsPreset = ref(null)
 const quickDrawerOpen = ref(false)
 const quickDrawerSystemId = ref(null)
 const quickDrawerListIds = ref([])
 const reportFocusItem = ref(null)
-const lastNonSystemNav = ref('systems')
-const lastNonSettingsNav = ref('overview')
-let presetTokenSeq = 0
 
 function toggleSidebarCollapsed() {
   sidebarCollapsed.value = !sidebarCollapsed.value
@@ -608,59 +758,49 @@ function toggleSidebarCollapsed() {
     // 忽略隐私模式
   }
 }
-const uploadOpen = ref(false)
-const uploadChecklistOpen = ref(false)
-const uploadChecklistDomain = ref('')
-// 自检弹窗的来因：新系统投递、新增材料域，或用目标域替换一个现有域。
-const uploadChecklistAction = ref('')
-const uploadChecklistSourceDomain = ref('')
-const uploadTemplateOpen = ref(false)
-const uploadMode = ref('new')
-const uploadDomain = ref('')
-const uploadSystemName = ref('')
-// 恢复上传/重提失败任务时带回来的操作意图。
-const uploadInitialDomainAction = ref('')
-const uploadInitialSourceDomain = ref('')
 // 终端任务完成后强制子视图重新取数；聚合视图下仅靠 systemId/runId/域可能不变。
 const dataEpoch = ref(0)
-const uploadError = ref('')
-const uploadNotice = ref('')
-const reviewSubmitting = ref(false)
-const uploadPreparing = ref(false)
-const uploadRecoveryRequired = ref(false)
-const uploadProgress = ref(0)
-const uploadedBytes = ref(0)
-const uploadStatus = ref('')
-const uploadFileName = ref('')
-const uploadFileSize = ref(0)
-const uploadSystem = ref(null)
-// 一次上传会话的运行态；同一时刻只有一次上传，重试复用同一个对象。
-let uploadAttempt = null
-// 服务端暂存待确认的上传会话：ZIP 已落盘，等用户在「继续预审」与「修改后重新上传」之间选择。
-// 确认/取消成功前 sessionStorage 记录一直保留，刷新后靠 GET 同一会话恢复清单。
-const uploadConfirmation = ref(null)
-// 弹窗关闭后状态条的待确认分支：与弹窗内的决定卡共用琥珀色和旧格式图标。
-const uploadAwaitingConfirmation = computed(() => Boolean(uploadConfirmation.value) && !reviewSubmitting.value)
-// 新增材料域（或新系统）提交前先自检：把待提交的内容暂存下来，确认后才真正开始上传。
-let pendingSwitchUpload = null
 const forcePassConfirming = ref(false)
+const forcePassReason = ref('')
 const forcePassSubmitting = ref(false)
 const forcePassError = ref('')
+const forcePassStale = ref(false)
 const forcePassTarget = ref(null)
-const downloading = ref({ pdf: false, xlsx: false })
-const downloadError = ref('')
-const contactItems = ref([])
-const contactsLoading = ref(false)
-let contactsRequest = 0
-let contactsController = null
-let contactsLoadedSystemId = null
+const committedDecisions = ref(new Map())
+const unresolvedDecisions = new Map()
+const pendingDecision = computed(() => {
+  const decision = committedDecisions.value.get(runId.value)
+  if (isAggregate.value || !decision || runs.value.some(run => run.id === decision.resultId)) return null
+  return decision
+})
+const {
+  contactItems, contactsLoading, contactDraft, contactError, contactSaveError,
+  loadContactsTab, editContacts, discardContacts, saveContactsHandler, restoreLegacyContacts,
+} = useContactDrafts(systemId, loadContacts, saveContacts)
 const evidenceItem = ref(null)
+const evidenceReader = ref(null)
 const fieldsItem = ref(null)
 const toast = ref(null)
 let toastTimer = null
 let workbenchUnmounted = false
 
-function showToast({ title, message, tone = 'ok', icon = CircleCheck, action = null }) {
+const {
+  uploadOpen, uploadChecklistOpen, uploadChecklistDomain, uploadChecklistAction, uploadChecklistSourceDomain,
+  openTemplates, uploadTemplateDomain, uploadChecklistName, replacementScope, staleReplacement,
+  uploadTemplateOpen, uploadMode, uploadDomain, uploadSystemName, uploadInitialDomainAction, uploadInitialSourceDomain,
+  changedBasis, uploadError, uploadInvalidContactIds, uploadNotice, reviewSubmitting, uploadPreparing, uploadRecoveryRequired,
+  previousUploadCancellable, checkingPreviousUpload,
+  uploadProgress, uploadedBytes, uploadStatus, uploadFileName, uploadFileSize, uploadSystem, uploadConfirmation,
+  uploadAwaitingConfirmation, openUpload, confirmUploadChecklist, handleUpload, cancelUpload, recoverUploadSession,
+  confirmUploadContinuation, discardUploadConfirmation,
+} = useMaterialUpload({
+  username: appProps.username,
+  systems, runs, selectedSystem, systemId, systemsError, loadSystems, loadRuns, selectSystemOnly,
+  registerReviewTask, refreshTaskLists, handleTaskTerminal, notify: showToast,
+  clearToast: () => { toast.value = null }, showTasks: () => handleNav('tasks'),
+})
+
+function showToast({ title, message, tone = 'ok', icon = tone === 'bad' ? CircleX : tone === 'warn' ? CircleAlert : CircleCheck, action = null }) {
   clearTimeout(toastTimer)
   toast.value = { title, message, tone, icon, action }
   toastTimer = setTimeout(() => { toast.value = null }, 6000)
@@ -668,9 +808,9 @@ function showToast({ title, message, tone = 'ok', icon = CircleCheck, action = n
 
 const navGroups = computed(() => [
   {
-    label: '工作台',
+    label: '审核管理',
     items: [
-      { key: 'overview', label: '概览', icon: LayoutDashboard },
+      { key: 'overview', label: '审核工作台', icon: LayoutDashboard },
       { key: 'systems', label: '系统登记簿', icon: Boxes, count: systems.value.length },
       { key: 'milestones', label: '交维总进度', icon: Clock3 },
       { key: 'tasks', label: '审核任务', icon: ListChecks, count: activeReviewTasks.value.length },
@@ -690,15 +830,10 @@ const quickDrawerSystem = computed(() => (
   systems.value.find((item) => item.id === quickDrawerSystemId.value) || null
 ))
 
-const quickDrawerSystems = computed(() => {
-  if (!quickDrawerListIds.value.length) return systems.value
-  const map = new Map(systems.value.map((item) => [item.id, item]))
-  const resolved = quickDrawerListIds.value.map((id) => map.get(id)).filter(Boolean)
-  return resolved.length ? resolved : systems.value
-})
+const quickDrawerSystems = computed(() => resolveSequence(quickDrawerListIds.value, systems.value))
 
 const NAV_LABELS = {
-  overview: '概览',
+  overview: '审核工作台',
   systems: '系统登记簿',
   milestones: '交维总进度',
   tasks: '审核任务',
@@ -711,13 +846,13 @@ const canGoBack = computed(() => activeNav.value === 'system' || activeNav.value
 
 const breadcrumbs = computed(() => {
   if (activeNav.value === 'overview') {
-    return [{ label: '工作台' }, { label: '概览' }]
+    return [{ label: '审核工作台' }]
   }
   if (activeNav.value === 'system') {
     const sysName = selectedSystem.value?.display_name || selectedSystem.value?.system_name || '系统详情'
     const tabLabel = tabs.find((t) => t.key === activeTab.value)?.label || '审核报告'
     return [
-      { label: '系统登记簿', nav: 'systems', clickable: true },
+      { label: NAV_LABELS[sourceNav.value], nav: sourceNav.value, clickable: true },
       { label: sysName, action: 'reset-report', clickable: activeTab.value !== 'report' },
       { label: tabLabel },
     ]
@@ -735,29 +870,21 @@ const breadcrumbs = computed(() => {
   ]
 })
 
-function goBack() {
-  if (activeNav.value === 'system') {
-    handleNav(lastNonSystemNav.value || 'systems')
-    return
-  }
-  if (activeNav.value === 'settings') {
-    handleNav(lastNonSettingsNav.value || 'overview')
-  }
-}
-
 function handleCrumbClick(crumb) {
   if (crumb?.nav) {
-    handleNav(crumb.nav)
+    if (activeNav.value === 'system' && crumb.nav === sourceNav.value) goBack()
+    else handleNav(crumb.nav)
     return
   }
   if (crumb?.action === 'reset-report') {
+    if (activeTab.value !== 'report') revealTab()
     activeTab.value = 'report'
   }
 }
 
 function handlePaletteAction(action) {
   if (action === 'upload') openUpload('new')
-  else if (action === 'templates') uploadTemplateOpen.value = true
+  else if (action === 'templates') openTemplates()
   else if (action === 'refresh') refreshAll()
   else if (action === 'change-password') {
     toast.value = null
@@ -766,86 +893,38 @@ function handlePaletteAction(action) {
 }
 
 function drillToSystems(preset = {}) {
-  systemsPreset.value = { ...preset, token: ++presetTokenSeq }
-  handleNav('systems')
+  if (!navigateTo('systems')) return
+  register.applyPreset(preset)
+  registerTarget.value = null
+}
+
+function visitWorkbench({ group, system, action, runId, domain }) {
+  const ordered = workbenchLists.value[group].ordered
+  workbench.mark(group, system.id, action, domain)
+  if (action === 'quick') return openQuickDrawer(system, ordered)
+  if (action === 'rectify' && runId && domain) {
+    return enterSystem(system.id, { ordered, runId, tab: 'rectification', failedDomain: domain })
+  }
+  return openSystem(system, ordered)
+}
+
+function openWorkbenchReport(task) {
+  workbench.mark('tasks', task.id)
+  return viewTaskReport(task)
 }
 
 function openQuickDrawer(system, list = null) {
   if (!system?.id) return
   quickDrawerSystemId.value = system.id
-  quickDrawerListIds.value = Array.isArray(list) ? list.map((item) => item.id).filter(Boolean) : []
+  quickDrawerListIds.value = systemIds(Array.isArray(list) ? list : systems.value)
   quickDrawerOpen.value = true
 }
 
-function openQuickDrawerByRef(systemRef) {
-  if (!systemRef) return
-  // 有明确 system id 时只按 id 严格匹配，避免同名系统串台。
-  if (systemRef.id !== undefined && systemRef.id !== null) {
-    const byId = systems.value.find((item) => item.id === systemRef.id)
-    if (byId) openQuickDrawer(byId, systems.value)
-    else openSystem({ id: systemRef.id })
-    return
-  }
-  const matches = systems.value.filter((item) => (
-    (systemRef.system_name && item.system_name === systemRef.system_name)
-    || (systemRef.name && (item.display_name === systemRef.name || item.system_name === systemRef.name))
-  ))
-  if (matches.length === 1) {
-    openQuickDrawer(matches[0], systems.value)
-  }
-}
-
 // 仅在各材料域「当前最新一轮」里挑未通过轮次，避免打开已被后续通过轮次覆盖的历史失败轮次。
-function latestFailedRunOfCurrentSystem() {
-  const byId = new Map(runs.value.map((run) => [run.id, run]))
-  const latestByDomain = new Map()
-  const mappedDomains = new Set()
-  const mapped = selectedSystem.value?.latest_runs_by_domain
-  if (mapped && typeof mapped === 'object') {
-    for (const [domain, runIdValue] of Object.entries(mapped)) {
-      const resolved = byId.get(runIdValue)
-      if (resolved) {
-        const key = reviewDomainOf(domain)
-        latestByDomain.set(key, resolved)
-        mappedDomains.add(key)
-      }
-    }
-  }
-  for (const run of runs.value) {
-    const domain = reviewDomainOf(run.review_domain || run.domain) || '__default__'
-    if (mappedDomains.has(domain)) continue
-    const prev = latestByDomain.get(domain)
-    if (!prev || (run.run_no || 0) > (prev.run_no || 0)) {
-      latestByDomain.set(domain, run)
-    }
-  }
-  return [...latestByDomain.values()]
-    .filter((run) => run.status === 'failed')
-    .sort((a, b) => (b.run_no || 0) - (a.run_no || 0))[0] || null
-}
-
-async function handleQuickDrawerOpenDetail({ system, runId: targetRunId = null, tab = 'report' }) {
+function handleQuickDrawerOpenDetail({ system, runId: targetRunId = null, tab = 'report' }) {
   if (!system?.id) return
   quickDrawerOpen.value = false
-  if (!navigateTo('system')) return
-  await selectSystem(system.id)
-  if (systemId.value !== system.id) return
-  if (targetRunId) {
-    reviewMode.value = 'single'
-    await selectRun(targetRunId)
-    await alignScopeToRun(targetRunId)
-  } else if (tab === 'rectification') {
-    const failedRun = latestFailedRunOfCurrentSystem()
-    if (failedRun) {
-      reviewMode.value = 'single'
-      await selectRun(failedRun.id)
-      await alignScopeToRun(failedRun.id)
-    }
-  }
-  activeTab.value = tab || 'report'
-  // 抽屉只打开报告/整改页：汇总视图补汇总与检查项，单轮则由 selectRun 取报告。
-  if (reviewMode.value === 'single') await ensureSelectedReport()
-  else await ensureReviewLoaded()
+  return enterSystem(system.id, { ids: quickDrawerListIds.value, runId: targetRunId, tab })
 }
 
 async function handleQuickDrawerRecheck({ system, domain }) {
@@ -858,25 +937,15 @@ async function handleQuickDrawerRecheck({ system, domain }) {
   openUpload('recheck', domain || '', system.display_name || system.system_name || '')
 }
 
-async function openSystemRectification(system) {
-  if (!system?.id) return
-  if (!navigateTo('system')) return
-  await selectSystem(system.id)
-  if (systemId.value !== system.id) return
-  const failedRun = latestFailedRunOfCurrentSystem()
-  if (failedRun) {
-    reviewMode.value = 'single'
-    await selectRun(failedRun.id)
-    await alignScopeToRun(failedRun.id)
-  } else {
-    await ensureReviewLoaded()
-  }
-  activeTab.value = 'rectification'
+function openSystemRectification(system, ordered) {
+  return enterSystem(system?.id, { ordered, tab: 'rectification' })
 }
 
-const transitionName = computed(() => (activeNav.value === 'overview' ? 'fade-l' : 'fade-r'))
-
 const rectificationCount = computed(() => {
+  if (isAggregate.value) {
+    return rectificationDomains(selectedSystem.value, runs.value).reduce((n, row) => n + row.pendingCount, 0)
+  }
+  if (!selectedRunIsDomainLatest.value || selectedRun.value?.status !== 'failed') return 0
   const value = report.value
   if (!value) return 0
   if (Array.isArray(value.rectification_items)) return value.rectification_items.length
@@ -930,7 +999,7 @@ const panelReviewDomain = computed(() => (isAggregate.value
 function domainLatestRunId(domain) {
   if (!domain || domain === 'all') return null
   const mapped = selectedSystem.value?.latest_runs_by_domain?.[domain]
-  if (mapped) return mapped
+  if (mapped && runs.value.some(run => run.id === mapped && (run.review_domain || run.domain) === domain)) return mapped
   const latest = runs.value
     .filter((run) => (run.review_domain || run.domain) === domain)
     .reduce((best, run) => ((run.run_no || 0) > (best?.run_no || 0) ? run : best), null)
@@ -942,6 +1011,7 @@ const selectedRunIsDomainLatest = computed(() => {
   const run = selectedRun.value
   if (!run || isAggregate.value) return false
   const domain = run.review_domain || run.domain
+  if (reviewScope.value !== 'all' && reviewScope.value !== domain) return false
   const latestId = (domain ? domainLatestRunId(domain) : null) || selectedSystem.value?.latest_run_id
   return Boolean(latestId) && run.id === latestId
 })
@@ -964,7 +1034,7 @@ function applyScope(value) {
   return Promise.resolve(null)
 }
 
-function ensureReviewLoaded() {
+function ensureReviewLoaded({ keepPage = false } = {}) {
   if (!systemId.value) return Promise.resolve(null)
   const values = reviewScopeOptions.value.map((option) => option.value)
   // 范围必须在可选集合里：域被移除时多域系统回到「全部域」，单域系统锁定到那一个域（人工确认按域进行）。
@@ -973,7 +1043,7 @@ function ensureReviewLoaded() {
   }
   // 只有汇总视图需要 review-summary / review-items；具体域范围的数据来自 useSystems 选中的那一轮。
   if (!isAggregate.value) return Promise.resolve(null)
-  return reloadSystemReview(systemId.value)
+  return reloadSystemReview(systemId.value, { keepPage })
 }
 
 // 换范围：限定到具体材料域时没有汇总页，直接打开该域历史最新一轮（与单域系统用法一致）。
@@ -985,33 +1055,33 @@ function changeReviewScope(value) {
     if (reviewScope.value === 'all') return ensureReviewLoaded()
     return applyScope('all')
   }
-  reviewMode.value = 'single'
   const latest = domainLatestRunId(value)
-  return Promise.resolve(applyScope(value)).then(() => (latest ? selectRun(latest) : null))
+  if (!latest) {
+    missingRound.value = reviewDomainLabel(value) + '的审核历史不可用，请重新加载系统。'
+    return Promise.resolve(null)
+  }
+  reviewMode.value = 'single'
+  syncSystemReviewScope(value)
+  return selectRun(latest)
 }
 
 function changeReviewItemStatus(value) {
   return setSystemReviewItemStatus(systemId.value, value)
 }
 
-function changeReviewPage(index) {
-  return goToSystemReviewPage(systemId.value, index)
+async function changeReviewPage(index, size) {
+  const id = systemId.value
+  await goToSystemReviewPage(id, index, size)
+  await nextTick()
+  if (id !== systemId.value || reviewItemsLoading.value || activeNav.value !== 'system') return
+  const heading = workspace.value?.querySelector('[data-aggregate-heading]')
+  heading?.focus({ preventScroll: true })
+  heading?.scrollIntoView({ block: 'start' })
 }
 
 // 「回到全部域汇总」：范围也要一并回到 all，否则单域范围下没有汇总可回。
 function showAggregate() {
   return changeReviewScope('all')
-}
-
-// 深链到某一轮（里程碑、任务列表）时，轮次条按查看范围过滤：目标轮属于别的材料域就把范围一并切过去，
-// 否则那一轮在「审核历史」里看不到。只对齐取值范围，不抢走刚选中的这一轮。
-function alignScopeToRun(id) {
-  if (reviewScope.value === 'all') return Promise.resolve(null)
-  const run = runs.value.find((item) => item.id === id)
-  const domain = run?.review_domain || run?.domain || ''
-  if (!domain || domain === reviewScope.value) return Promise.resolve(null)
-  reviewMode.value = 'single'
-  return applyScope(domain)
 }
 
 // 轮次条点选 / 聚合面板点某域：切到那一轮的单轮快照。
@@ -1030,118 +1100,118 @@ async function ensureSelectedReport() {
   return loadReport(runId.value)
 }
 
-// 进入系统详情：历史 + 当前视图所需数据（聚合=汇总/检查项，单轮=该轮报告）。
-async function ensureSystemView(targetId = null) {
-  const id = targetId ?? systemId.value
-  if (!id) return
-  await selectSystem(id)
-  if (systemId.value !== id) return
-  await ensureReviewLoaded()
-  await ensureSelectedReport()
-}
-
-function allowSettingsNavigation() {
-  return !settingsPending.value && (!settingsDirty.value || window.confirm('此分组有未保存的修改。要放弃草稿并离开吗？'))
-}
-
-function beforeSettingsUnload(event) {
-  event.preventDefault()
-  event.returnValue = ''
-}
-
-watch(() => activeNav.value === 'settings' && (settingsDirty.value || settingsPending.value), (blocked) => {
-  if (blocked) window.addEventListener('beforeunload', beforeSettingsUnload)
-  else window.removeEventListener('beforeunload', beforeSettingsUnload)
-}, { flush: 'sync' })
-
-function writeNavigation(url, nav, replace = false) {
-  if (!replace) navigationIndex += 1
-  const state = { ...window.history.state, settingsNavigation: { index: navigationIndex, nav } }
-  if (replace) window.history.replaceState(state, '', url)
-  else window.history.pushState(state, '', url)
-  navigationUrl = window.location.href
-}
-
-function settingsUrl(group, url = new URL('/settings', window.location.origin)) {
-  if (group === 'review_ai') url.searchParams.delete('group')
-  else url.searchParams.set('group', group)
-  return url
-}
-
-function selectSettingsGroup(group) {
-  if (restoringNavigation || group === settingsGroup.value || !allowSettingsNavigation()) return
-  writeNavigation(settingsUrl(group, new URL(navigationUrl)), 'settings')
-  settingsDirty.value = false
-  settingsGroup.value = group
-}
-
-function handleLocationChange(event) {
-  const entry = event.state?.settingsNavigation
-  if (restoringNavigation && entry?.index === navigationIndex && window.location.href === navigationUrl) {
-    restoringNavigation = false
-    return
+function closeTopLayer() {
+  if (!appProps.interactionPaused && closeTopDialogOnBack()) return true
+  // 浏览器返回先退出最上层阅读，不销毁其背后的来源和列表位置。
+  if (appProps.interactionPaused || uploadOpen.value || uploadChecklistOpen.value || uploadTemplateOpen.value) return true
+  for (const layer of [fieldsItem, evidenceItem, quickDrawerOpen, paletteOpen, navOpen]) {
+    if (!layer.value) continue
+    if (layer === evidenceItem && evidenceReader.value?.closeTopLayer()) return true
+    layer.value = typeof layer.value === 'boolean' ? false : null
+    return true
   }
-  const inSettings = activeNav.value === 'settings'
-  const nextInSettings = isSettingsPath(window.location.pathname)
-  const nextGroup = readSettingsGroup()
-  if (inSettings && (!nextInSettings || nextGroup !== settingsGroup.value) && !allowSettingsNavigation()) {
-    if (entry && entry.index !== navigationIndex) {
-      restoringNavigation = true
-      window.history.go(navigationIndex - entry.index)
-    } else {
-      window.history.pushState({ settingsNavigation: { index: navigationIndex, nav: 'settings' } }, '', navigationUrl)
-    }
-    return
+  if (forcePassConfirming.value) {
+    cancelForcePass()
+    return true
   }
-  restoringNavigation = false
-  navigationIndex = entry?.index ?? 0
-  navigationUrl = window.location.href
-  if (!inSettings && !nextInSettings && !entry) return
-  if (inSettings !== nextInSettings || (inSettings && nextGroup !== settingsGroup.value)) settingsDirty.value = false
-  const targetNav = nextInSettings ? 'settings' : entry?.nav || 'overview'
-  activeNav.value = targetNav === 'system' || Object.hasOwn(NAV_LABELS, targetNav) ? targetNav : 'overview'
-  if (nextInSettings) settingsGroup.value = nextGroup
+  return false
 }
 
-function navigateTo(key) {
-  if (restoringNavigation) return false
-  const previous = activeNav.value
-  if (previous !== key && previous !== 'system' && key === 'system') {
-    lastNonSystemNav.value = previous === 'settings' ? 'systems' : previous
-  }
-  if (previous !== key && previous !== 'settings' && key === 'settings') {
-    lastNonSettingsNav.value = previous
-  }
-  if (previous !== key && (previous === 'settings' || key === 'settings')) {
-    if (previous === 'settings' && !allowSettingsNavigation()) return false
-    writeNavigation(navigationUrl, previous, true)
-    const url = key === 'settings' ? settingsUrl(settingsGroup.value) : '/'
-    writeNavigation(url, key)
-    settingsDirty.value = false
-  }
-  navOpen.value = false
-  activeNav.value = key
-  return true
+let loadingSelection = null
+let detailGeneration = 0
+const resolvingHistory = ref(false)
+const missingRound = ref('')
+const detailError = computed(() => missingRound.value || runsError.value)
+function resetDetail() {
+  detailGeneration += 1
+  loadingSelection = null
+  missingRound.value = ''
+  reportFocusItem.value = null
+  evidenceItem.value = null
+  fieldsItem.value = null
+  forcePassConfirming.value = false
+  forcePassTarget.value = null
+  forcePassReason.value = ''
+  resolvingHistory.value = false
+  clearSystemReview()
 }
 
-function handleNav(key) {
-  if (!navigateTo(key)) return
-  if (key === 'system') {
-    activeTab.value = 'report'
-    reviewMode.value = 'aggregate'
-    clearSystemReview()
-    void ensureSystemView()
-  }
-}
-
-function openSystem(system) {
-  if (!system?.id) return
-  if (!navigateTo('system')) return
+// 普通打开、快览、任务和进度共用入口。只有明确指定的历史轮次才跳过最新结果。
+async function loadDetail(id, target, current) {
+  resetDetail()
+  const { runId: targetRunId, scope, tab, focusItemId, focusItemName } = target
+  const request = { id, intent: { runId: targetRunId, scope, tab, focusItemId, focusItemName, failedDomain: target.failedDomain }, current }
+  loadingSelection = request
+  resolvingHistory.value = true
   activeTab.value = 'report'
   reviewMode.value = 'aggregate'
-  // 从列表再次点进同一系统时也回到「全部域汇总」，避免停在上一次的单域范围。
-  clearSystemReview()
-  void ensureSystemView(system.id)
+  try {
+    const loaded = await selectSystem(id)
+    if (!current() || request !== loadingSelection || runsError.value) return
+    if (!loaded) {
+      missingRound.value = '审核历史已更新，请重新加载系统。'
+      return
+    }
+    if (target.failedDomain && !matchesFailedDomain(runs.value, targetRunId, target.failedDomain)) {
+      missingRound.value = '该材料域的审核结果已更新，请查看最新结果后再整改。'
+      return
+    }
+    const run = target.runId ? runs.value.find(item => item.id === target.runId) : null
+    if (target.runId && !run) {
+      missingRound.value = '指定轮次不在本系统的审核历史中。请重试或选择最新结果。'
+      return
+    }
+    // 核对系统与目标轮次后才开放内容，避免展示同一系统上一轮可操作的缓存。
+    resolvingHistory.value = false
+    // 名单和进度不依赖报告正文。打开目标页签后，报告可继续在后台读取。
+    const independentTab = target.tab === 'contacts' || target.tab === 'progress'
+    if (independentTab) openTab(target.tab)
+    if (run) {
+      reviewMode.value = 'single'
+      const domain = run.review_domain || run.domain
+      if (domain && (target.scope !== 'all' || !canAggregate.value)) syncSystemReviewScope(domain)
+      await selectRun(run.id)
+    } else if (canAggregate.value) {
+      await ensureReviewLoaded()
+    } else {
+      const domain = reviewScopeOptions.value[0]?.value
+      if (domain) syncSystemReviewScope(domain)
+      reviewMode.value = 'single'
+      const latest = domain ? domainLatestRunId(domain) : runs.value[0]?.id
+      if (!latest && runs.value.length) {
+        missingRound.value = '审核历史与所选材料域不匹配，请刷新。'
+        return
+      }
+      if (latest) await selectRun(latest)
+    }
+    if (!current() || request !== loadingSelection) return
+    if ((focusItemId != null || focusItemName) && activeTab.value === 'report' && !isAggregate.value && runId.value === targetRunId) {
+      reportFocusItem.value = { id: focusItemId, name: focusItemName, runId: targetRunId }
+    }
+    if (!independentTab && target.tab && target.tab !== 'report' && activeTab.value === 'report') openTab(target.tab)
+  } finally {
+    if (loadingSelection === request) {
+      resolvingHistory.value = false
+      if (!detailError.value) {
+        loadingSelection = null
+        if (request.finishedTasks?.length && current()) {
+          // 首个报告尚未返回时不打断导航。合并此次进入期间的所有任务，只补读一次历史。
+          void refreshTaskHistory(id, request.finishedTasks, detailGeneration)
+            .catch(error => console.warn('refresh after navigation failed', error))
+        }
+      }
+    }
+  }
+}
+
+function openSystem(system, ordered) {
+  return enterSystem(system?.id, { ordered })
+}
+
+// 直达或恢复目标页签时已播放页面过渡，只有主动切换才单独淡入页签。
+function activateWorkspaceTab(key) {
+  if (key !== activeTab.value) revealTab()
+  openTab(key)
 }
 
 function openTab(key) {
@@ -1155,38 +1225,64 @@ function openTab(key) {
   }
 }
 
+// 当前进度随最新轮次更新。已选择的旧轮保留，不能用某个新任务的结果覆盖历史阅读。
+watch(runs, (current, previous) => {
+  if (!previous.length || !current.length || activeNav.value !== 'system'
+    || activeTab.value !== 'progress' || isAggregate.value || resolvingHistory.value) return
+  const visible = previous.find(row => row.id === runId.value)
+  if (!visible || visible.system_id !== systemId.value) return
+  const domain = reviewDomainOf(visible.review_domain || visible.domain)
+  if (previous.some(row => reviewDomainOf(row.review_domain || row.domain) === domain
+    && (row.run_no > visible.run_no || (row.run_no === visible.run_no && row.id > visible.id)))) return
+  const latest = domainLatestRunId(domain)
+  if (latest && latest !== visible.id) void selectRun(latest)
+}, { flush: 'post' })
+
 // 里程碑事件 → 打开对应轮次的审核报告。
-async function openMilestoneRun(event) {
+function openMilestoneRun(event) {
   if (!event?.review_run_id) return
-  const targetSystemId = event.system?.id ?? event.system_id ?? systemId.value
-  if (!targetSystemId) return
-  if (!navigateTo('system')) return
-  activeTab.value = 'report'
-  await selectSystem(targetSystemId)
-  if (systemId.value !== targetSystemId) return
-  // 换系统会重置聚合状态，所以模式放在 selectSystem 之后设置。
-  reviewMode.value = 'single'
-  await selectRun(event.review_run_id)
-  await alignScopeToRun(event.review_run_id)
-  if (event.focusItemName) {
-    reportFocusItem.value = { name: event.focusItemName, token: Date.now() }
+  const id = event.system?.id ?? event.system_id ?? systemId.value
+  return enterSystem(id, { runId: event.review_run_id, focusItemId: event.focusItemId, focusItemName: event.focusItemName })
+}
+
+// 精简报告省略每个检查项的 run_id。只在打开时补齐，后台刷新不能换掉阅读来源。
+function bindReviewItem(item) {
+  const quick = quickDrawerOpen.value
+  return {
+    ...item,
+    system_id: item.system_id ?? (quick ? quickDrawerSystemId.value : systemId.value),
+    run_id: item.run_id ?? (quick || isAggregate.value ? null : runId.value),
   }
 }
 
 function openEvidence(item) {
-  evidenceItem.value = item
+  evidenceItem.value = bindReviewItem(item)
 }
 
-const evidenceRunId = computed(() => evidenceItem.value?.run_id || runId.value)
+const evidenceRunId = computed(() => evidenceItem.value?.run_id ?? null)
 
 function openFields(item) {
-  fieldsItem.value = item
+  fieldsItem.value = bindReviewItem(item)
 }
+
+// 只以同一系统完整历史的成功更新为依据，不使用过滤中的轮次或最新轮映射。
+watch(runs, (current, previous) => {
+  if (activeNav.value !== 'system' || quickDrawerOpen.value || !previous.length || runsError.value) return
+  for (const layer of [evidenceItem, fieldsItem]) {
+    const item = layer.value
+    if (item?.run_id && item.system_id === systemId.value && previous.some(run => run.id === item.run_id)
+      && !current.some(run => run.id === item.run_id)) layer.value = null
+  }
+}, { flush: 'post' })
 
 async function refreshAll() {
   const onSystemPage = activeNav.value === 'system'
-  await Promise.all([loadSystems({ withDetail: onSystemPage }), refreshTaskLists()])
-  if (onSystemPage) {
+  const intent = onSystemPage && loadingSelection
+  const before = systemId.value
+  await Promise.all([loadSystems({ withDetail: onSystemPage && !intent }), refreshTaskLists()])
+  if (intent && intent === loadingSelection && intent.current() && !systemsError.value) {
+    await loadDetail(intent.id, intent.intent, intent.current)
+  } else if (onSystemPage && before === systemId.value && activeNav.value === 'system' && !detailError.value && !systemsError.value && !loadingSelection) {
     await ensureReviewLoaded()
     await ensureSelectedReport()
     if (activeTab.value === 'contacts') await loadContactsTab()
@@ -1194,31 +1290,10 @@ async function refreshAll() {
   await recoverUploadSession()
 }
 
-async function refreshTaskLists() {
-  await Promise.all([refreshActiveReviewTasks(true), refreshRecentReviewTasks()])
-}
-
-async function loadContactsTab() {
-  const targetId = systemId.value
-  if (!targetId) return
-  const request = ++contactsRequest
-  contactsController?.abort()
-  const controller = new AbortController()
-  contactsController = controller
-  contactsLoadedSystemId = null
-  contactsLoading.value = true
-  try {
-    const items = await loadContacts(targetId, controller.signal)
-    if (request !== contactsRequest || controller.signal.aborted || systemId.value !== targetId) return
-    contactItems.value = items
-    contactsLoadedSystemId = targetId
-  } catch (error) {
-    if (request !== contactsRequest || controller.signal.aborted || systemId.value !== targetId) return
-    systemsError.value = readError(error, '负责人加载失败。')
-  } finally {
-    if (request === contactsRequest) contactsLoading.value = false
-  }
-}
+// 队列为空时轮询休眠。重新进入任务页时也能发现其他管理员提交的任务。
+watch(activeNav, nav => {
+  if (nav === 'tasks') void refreshTaskLists({ automatic: true })
+})
 
 async function saveAlias(alias) {
   try {
@@ -1228,828 +1303,18 @@ async function saveAlias(alias) {
   }
 }
 
-async function saveContactsHandler(contacts) {
-  const targetId = systemId.value
-  if (!targetId || contactsLoadedSystemId !== targetId || contactsLoading.value) {
-    throw new Error('负责人尚未加载完成，请刷新后重试。')
-  }
-  const request = ++contactsRequest
-  contactsLoading.value = true
-  try {
-    const items = await saveContacts(targetId, contacts)
-    if (request !== contactsRequest || systemId.value !== targetId) return
-    contactItems.value = items
-  } catch (error) {
-    if (request !== contactsRequest || systemId.value !== targetId) return
-    throw new Error(readError(error, '负责人保存失败。'))
-  } finally {
-    if (request === contactsRequest) contactsLoading.value = false
-  }
-}
-
 // 新系统不传：材料与类别不匹配是最常见的失败原因，宁可让用户重新确认一次审核类别。
 // options.action / options.sourceDomain 用于恢复上次上传或重提失败任务时带回操作意图。
-function openUpload(mode, domain = '', name = '', options = {}) {
-  if (reviewSubmitting.value || uploadConfirmation.value) {
-    uploadOpen.value = true
-    return
-  }
-  uploadDomain.value = domain || ''
-  uploadSystemName.value = name
-  uploadInitialDomainAction.value = options.action || ''
-  uploadInitialSourceDomain.value = options.sourceDomain || ''
-  // 投递新系统材料前先让用户确认材料自检项，确认后才打开投递窗口。
-  // 此时还没选审核类别，自检弹窗走通用文案。
-  if (mode === 'new') {
-    uploadInitialDomainAction.value = ''
-    uploadInitialSourceDomain.value = ''
-    uploadChecklistDomain.value = ''
-    uploadChecklistAction.value = ''
-    uploadChecklistSourceDomain.value = ''
-    uploadChecklistOpen.value = true
-    return
-  }
-  startUpload(mode)
+function viewTaskContacts(task) {
+  if (!task?.system_id) return
+  if (activeNav.value === 'tasks') taskList.mark(task.id, 'contacts')
+  return enterSystem(task.system_id, { tab: 'contacts' })
 }
 
-function startUpload(mode) {
-  uploadMode.value = mode
-  if (mode === 'new') {
-    uploadInitialDomainAction.value = ''
-    uploadInitialSourceDomain.value = ''
-  }
-  uploadError.value = ''
-  uploadNotice.value = ''
-  uploadProgress.value = 0
-  uploadedBytes.value = 0
-  uploadStatus.value = ''
-  uploadSystem.value = mode === 'new' ? null : selectedSystem.value
-  uploadFileName.value = ''
-  uploadFileSize.value = 0
-  uploadOpen.value = true
-}
-
-// 确认自检：新系统进入投递窗口；新增或切换材料域则把刚才拦下的提交按原样发出去。
-function confirmUploadChecklist() {
-  const pending = pendingSwitchUpload
-  pendingSwitchUpload = null
-  uploadChecklistOpen.value = false
-  uploadChecklistDomain.value = ''
-  uploadChecklistAction.value = ''
-  uploadChecklistSourceDomain.value = ''
-  if (pending) {
-    startUploadRequest(pending)
-    return
-  }
-  startUpload('new')
-}
-
-// 自检弹窗以任何方式关掉（再检查一下 / 遮罩 / Esc）都丢弃待确认的那次提交，
-// 上传弹窗里的文件、负责人和域都不动，用户可以改完再提交一次。
-watch(uploadChecklistOpen, (open) => {
-  if (open) return
-  pendingSwitchUpload = null
-  uploadChecklistDomain.value = ''
-  uploadChecklistAction.value = ''
-  uploadChecklistSourceDomain.value = ''
-})
-
-// 上传会话的生命周期状态：这些状态下服务端还没有审核任务，可以被取消。
-const ACTIVE_UPLOAD_STATUSES = ['created', 'uploading', 'validating']
-// 服务端在“还没开始接收/还没入队”阶段拒绝的两种繁忙：可按 Retry-After 自动重试一次。
-const ADMISSION_CODES = new Set(['UPLOAD_BUSY', 'REVIEW_QUEUE_FULL'])
-// 基准过期：创建会话时是复审基准，入队时会话已被冻结的轮次基准；刷新到该域最新轮次后才能重提。
-const STALE_BASIS_CODES = new Set(['REVIEW_RECHECK_BASIS_STALE', 'REVIEW_BASE_RUN_STALE'])
-// 该材料域已有轮次但没带基准：刷新后按该域最新轮次补上基准（不会误判成新增材料域）。
-const BASIS_REQUIRED_CODES = new Set(['REVIEW_BASE_RUN_REQUIRED'])
-// 基准属于其他材料域：材料与基准不匹配，必须由用户重新选择，不能自动重传。
-const BASIS_DOMAIN_CODES = new Set(['REVIEW_BASE_RUN_DOMAIN_MISMATCH'])
-
-function isAdmissionError(info) {
-  return info.status === 429 && ADMISSION_CODES.has(info.code)
-}
-
-// 取消期间的等待与重试用它跳出流程，避免被当成上传失败。
-function cancelledError() {
-  const error = new Error('上传已取消')
-  error.cancelled = true
-  return error
-}
-
-function isCancelledError(error) {
-  return Boolean(error?.cancelled)
-}
-
-// 可被取消打断的等待：AbortController 一旦中止立即返回，不等满整个 Retry-After。
-function waitFor(ms, signal) {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve()
-      return
-    }
-    const done = () => {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', done)
-      resolve()
-    }
-    const timer = setTimeout(done, ms)
-    signal?.addEventListener('abort', done, { once: true })
-  })
-}
-
-function assertNotCancelled(attempt) {
-  if (attempt.cancelRequested || attempt.cancelled || attempt.controller.signal.aborted) {
-    throw cancelledError()
-  }
-}
-
-// 429 按服务端给的 Retry-After 等待后重试一次；等待期间用户取消要立刻停。
-async function waitBeforeRetry(attempt, info) {
-  const seconds = info.retryAfter || 5
-  const reason = info.code === 'REVIEW_QUEUE_FULL' ? '审核队列已满' : '上传接收繁忙'
-  uploadStatus.value = `${reason}，${seconds} 秒后自动重试…`
-  attempt.retryController = new AbortController()
-  try {
-    assertNotCancelled(attempt)
-    await waitFor(seconds * 1000, attempt.retryController.signal)
-  } finally {
-    attempt.retryController = null
-  }
-  assertNotCancelled(attempt)
-}
-
-// 审核基准必须是**所选材料域**自己的最新轮次：用全局最近一轮会被服务端判为跨域基准；
-// 该域还没有轮次（新增材料域）时返回 null，提交时就不带 base_run_id。
-function domainBasisRunId(system, domain) {
-  if (!system || !domain) return null
-  return system.latest_runs_by_domain?.[domain] ?? null
-}
-
-// 基准过期说明该材料域已经有更新的一轮：刷新系统与轮次，让下一次提交带上该域新的基准
-// （同时更新页面上的轮次条、域集合与聚合汇总）。
-async function refreshLatestBasis(id, domain) {
-  if (!id) return null
-  await loadRuns(id)
-  const system = systems.value.find((item) => item.id === id) || null
-  if (uploadSystem.value?.id === id && system) uploadSystem.value = system
-  if (domain) return system?.latest_runs_by_domain?.[domain] ?? null
-  return system?.latest_run_id ?? null
-}
-
-// 内容 PUT 的 429 重发前先确认会话还能写。
-// UPLOAD_BUSY 由请求准入中间件拒绝，会话仍是 created，可以重发；
-// 入队阶段才发现的队列已满会把会话标记为 failed，重发等于白传一次整包，只能让用户稍后手动重试。
-async function canResendContent(uploadId) {
-  try {
-    const { upload } = await fetchReviewUpload(uploadId)
-    return upload.status === 'created'
-  } catch (_error) {
-    return false
-  }
-}
-
-// 新增或切换材料域前的自检：目标域没有历史可参照，类别选错是最常见的失败原因；
-// 切换还会删除源域，所以要在上传前再次确认后果。更新已有域不需要再确认。
-function uploadChecklistActionFor({ mode, domain, system, domainAction }) {
-  if (mode !== 'full' || !domain) return ''
-  if (domainAction === 'switch_domain') return 'switch_domain'
-  if (domainAction === 'add_domain') return 'add_domain'
-  if (domainAction === 'update_domain') return ''
-  // 旧调用没有显式 action 时，按目标域是否已有轮次判断。
-  return domainBasisRunId(system, domain) ? '' : 'add_domain'
-}
-
-async function handleUpload(payload) {
-  if (reviewSubmitting.value || uploadPreparing.value || uploadChecklistOpen.value) return
-  const checklistAction = uploadChecklistActionFor(payload)
-  if (checklistAction) {
-    pendingSwitchUpload = payload
-    uploadChecklistDomain.value = payload.domain
-    uploadChecklistAction.value = checklistAction
-    uploadChecklistSourceDomain.value = checklistAction === 'switch_domain' ? payload.sourceDomain : ''
-    uploadChecklistOpen.value = true
-    return
-  }
-  await startUploadRequest(payload)
-}
-
-async function startUploadRequest({ file, mode, contacts, domain, system, systemName, domainAction = '', sourceDomain = '' }) {
-  if (reviewSubmitting.value || uploadPreparing.value) return
-  uploadNotice.value = ''
-  const targetSystem = mode === 'new' ? null : system || uploadSystem.value || selectedSystem.value
-  const targetSystemId = targetSystem?.id || null
-  const requestedDomain = String(domain || '')
-  // 基准按所选材料域取：更新已有域用目标域最新轮次；新增/切换不带目标基准。
-  const domainBase = domainBasisRunId(targetSystem, requestedDomain)
-  // 旧调用没有显式 action 时按目标域是否有轮次推断；新弹窗始终显式给出。
-  let requestedAction = mode === 'full' ? String(domainAction || '') : ''
-  if (mode === 'full' && !requestedAction) requestedAction = domainBase ? 'update_domain' : 'add_domain'
-  const requestedSource = requestedAction === 'switch_domain' ? String(sourceDomain || '') : ''
-  let targetBaseRunId = null
-  if (mode === 'recheck') targetBaseRunId = domainBase || targetSystem?.latest_run_id || null
-  else if (requestedAction === 'update_domain') targetBaseRunId = domainBase
-  let sourceBaseRunId = requestedAction === 'switch_domain' ? domainBasisRunId(targetSystem, requestedSource) : null
-  if (targetSystem) uploadSystem.value = targetSystem
-  uploadPreparing.value = true
-  try {
-    if (readUploadSession()?.id) {
-      await recoverUploadSession()
-    }
-    if (uploadConfirmation.value) return
-    if (readUploadSession()?.id) {
-      uploadError.value = '上次上传尚未结束或状态未确认，请先处理上次上传，再提交材料。'
-      return
-    }
-  } finally {
-    uploadPreparing.value = false
-  }
-  if (mode !== 'new' && !targetSystemId) {
-    uploadError.value = '请先选择要提交的系统。'
-    return
-  }
-  if (mode === 'full') {
-    if (!requestedDomain) {
-      uploadError.value = '请先选择本次材料对应的审核类别。'
-      return
-    }
-    if (!['update_domain', 'add_domain', 'switch_domain'].includes(requestedAction)) {
-      uploadError.value = '请选择本次是更新已有域、新增材料域，还是切换材料域。'
-      return
-    }
-    if (requestedAction === 'update_domain' && !targetBaseRunId) {
-      uploadError.value = '目标材料域已有历史但基准缺失，正在刷新，请重新确认后再提交。'
-      await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
-      return
-    }
-    if (requestedAction === 'add_domain' && domainBase) {
-      uploadError.value = '目标材料域已存在，请改为更新该域，或选择其他目标域。'
-      await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
-      return
-    }
-    if (requestedAction === 'switch_domain') {
-      if (!requestedSource) {
-        uploadError.value = '请选择被替换的源域。'
-        return
-      }
-      if (requestedSource === requestedDomain) {
-        uploadError.value = '源域不能与目标域相同。'
-        return
-      }
-      if (domainBase) {
-        uploadError.value = '目标材料域已存在，不能切换；请改为更新该域，或选择其他目标域。'
-        await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
-        return
-      }
-      if (!sourceBaseRunId) {
-        uploadError.value = '源域没有可用的最新轮次，正在刷新，请重新确认后再提交。'
-        await refreshLatestBasis(targetSystemId, requestedSource).catch(() => null)
-        return
-      }
-    }
-  }
-  if (mode === 'recheck' && !targetBaseRunId) {
-    uploadError.value = '该系统还没有可复审的轮次，请先投递材料完成一次完整审核。'
-    return
-  }
-  uploadError.value = ''
-  reviewSubmitting.value = true
-  uploadProgress.value = 0
-  uploadedBytes.value = 0
-  uploadStatus.value = '正在创建上传会话…'
-  uploadFileName.value = file.name
-  uploadFileSize.value = file.size
-  const attempt = { controller: new AbortController(), id: '', systemId: targetSystemId, domain: requestedDomain, domainAction: requestedAction, sourceDomain: requestedSource, cancelRequested: false, cancelled: false, cancelling: null, retryController: null, running: true, awaitingCancellation: false, queued: false }
-  uploadAttempt = attempt
-  try {
-    await runUpload(attempt, { file, mode, contacts, domain: requestedDomain, systemName, systemId: targetSystemId, baseRunId: targetBaseRunId, domainAction: requestedAction, sourceDomain: requestedSource, sourceBaseRunId })
-  } catch (error) {
-    if (isCancelledError(error)) return
-    // 取消期间内容请求必然报错，先等取消结果，只有确认取消成功才不显示上传失败。
-    if (attempt.cancelling) await attempt.cancelling
-    if (attempt.cancelled || attempt.queued) return
-    await reportUploadFailure(attempt, error)
-    if (uploadError.value && !uploadOpen.value) {
-      showToast({
-        title: '上传失败或状态未确认',
-        message: uploadError.value,
-        tone: 'bad',
-        icon: CircleX,
-        action: { label: '查看上传', handler: () => { toast.value = null; uploadOpen.value = true } },
-      })
-    }
-  } finally {
-    if (attempt.cancelling) await attempt.cancelling
-    attempt.running = false
-    if (uploadAttempt === attempt && !attempt.awaitingCancellation) {
-      uploadAttempt = null
-      reviewSubmitting.value = false
-    }
-  }
-}
-
-// 创建会话 → 上传内容 → 自动入队。整个过程复用同一个 attempt，
-// 否则前一次请求的 finally 会把新一次的状态提前清掉。
-async function runUpload(attempt, { file, mode, contacts, domain, systemName, systemId: targetSystemId, baseRunId: initialBaseRunId, domainAction = '', sourceDomain = '', sourceBaseRunId: initialSourceBaseRunId = null }) {
-  const taskType = mode === 'recheck' ? 'recheck' : mode === 'full' ? 'existing_full' : 'new_full'
-  const requestedDomain = String(domain || '')
-  const requestedAction = mode === 'full' ? String(domainAction || '') : ''
-  const requestedSource = requestedAction === 'switch_domain' ? String(sourceDomain || '') : ''
-  // 新系统不登记系统身份：不带 system_id，改由 system_name 决定是新建还是归入同名系统。
-  const payload = { task_type: taskType, file_name: file.name, file_size: file.size }
-  if (targetSystemId) payload.system_id = targetSystemId
-  if (requestedDomain) payload.domain = requestedDomain
-  if (mode === 'new') payload.system_name = systemName
-  // 操作意图只在已有系统的完整审核上出现；新系统与复审不能带域操作字段。
-  if (requestedAction) payload.material_domain_action = requestedAction
-  if (requestedAction === 'switch_domain' && requestedSource) payload.source_review_domain = requestedSource
-  // 更新已有域冻结目标域最新轮次；新增/切换不传目标基准。切换另带源域基准。
-  let baseRunId = mode === 'new' ? null : initialBaseRunId
-  let sourceBaseRunId = requestedAction === 'switch_domain' ? initialSourceBaseRunId : null
-  let basisRebuilds = mode === 'new' ? 0 : 1
-  let retriesLeft = 1
-
-  let session = null
-  while (!session) {
-    assertNotCancelled(attempt)
-    try {
-      const body = { ...payload, contacts: mode === 'new' ? (contacts || []) : [] }
-      // 新增/切换必须省略 base_run_id（而不是传 null），服务端据此判断这不是目标域更新。
-      if (baseRunId) body.base_run_id = baseRunId
-      if (sourceBaseRunId) body.source_base_run_id = sourceBaseRunId
-      session = await createReviewUpload(body)
-    } catch (error) {
-      const info = readErrorInfo(error)
-      // 切换的基准在源域上：只刷新源域最新轮次，不能改用目标域基准。
-      if (requestedAction === 'switch_domain' && info.code === 'REVIEW_SOURCE_BASE_RUN_STALE' && basisRebuilds > 0) {
-        basisRebuilds -= 1
-        uploadStatus.value = '源域已有更新的一轮，正在用源域最新轮次重试…'
-        sourceBaseRunId = await refreshLatestBasis(targetSystemId, requestedSource)
-        if (!sourceBaseRunId) throw error
-        continue
-      }
-      if (requestedAction !== 'switch_domain' && STALE_BASIS_CODES.has(info.code) && basisRebuilds > 0) {
-        basisRebuilds -= 1
-        uploadStatus.value = '该材料域已有更新的一轮，正在用最新轮次重试…'
-        baseRunId = await refreshLatestBasis(targetSystemId, requestedDomain)
-        if (!baseRunId) throw error
-        continue
-      }
-      // 该域其实已有轮次却没带基准：刷新后按该域最新轮次重试一次。
-      if (requestedAction !== 'switch_domain' && BASIS_REQUIRED_CODES.has(info.code) && basisRebuilds > 0) {
-        basisRebuilds -= 1
-        uploadStatus.value = '该材料域已有历史轮次，正在按最新轮次重试…'
-        baseRunId = await refreshLatestBasis(targetSystemId, requestedDomain)
-        if (!baseRunId) throw error
-        continue
-      }
-      // 基准属于其他材料域：只刷新本地状态并交给用户重选，不自动重传整包。
-      if (requestedAction !== 'switch_domain' && BASIS_DOMAIN_CODES.has(info.code)) {
-        await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
-        throw error
-      }
-      // 目标域已存在：刷新状态让用户改选，不能自动把切换降级成更新或新增。
-      if (info.code === 'REVIEW_DOMAIN_ALREADY_EXISTS') {
-        await refreshLatestBasis(targetSystemId, requestedDomain).catch(() => null)
-        throw error
-      }
-      // 源域失效/被删除/基准不再命中：刷新后由用户重新确认。
-      if (info.code === 'REVIEW_DOMAIN_SOURCE_INVALID') {
-        await refreshLatestBasis(targetSystemId, requestedSource || null).catch(() => null)
-        throw error
-      }
-      if (retriesLeft > 0 && isAdmissionError(info)) {
-        retriesLeft -= 1
-        await waitBeforeRetry(attempt, info)
-        continue
-      }
-      throw error
-    }
-  }
-
-  attempt.id = session.upload?.id || ''
-  if (!attempt.id) throw new Error('服务端未返回上传会话。')
-  rememberUploadSession({
-    id: attempt.id,
-    mode,
-    systemId: targetSystemId,
-    systemName: mode === 'new' ? systemName : (uploadSystem.value?.display_name || uploadSystem.value?.system_name || ''),
-    domain: requestedDomain,
-    domainAction: requestedAction,
-    sourceDomain: requestedSource,
-    fileName: file.name,
-    fileSize: file.size,
-  })
-  if (attempt.cancelRequested) {
-    await cancelUpload()
-    attempt.awaitingCancellation = !attempt.cancelled && !attempt.queued
-    if (attempt.awaitingCancellation) uploadStatus.value = '取消未确认，请重试取消上传。'
-    return
-  }
-
-  uploadStatus.value = '正在上传材料…'
-  const response = await putUploadContent(attempt, file)
-  if (attempt.cancelling) await attempt.cancelling
-  if (attempt.cancelled || attempt.queued) return
-  // 含旧版 Office 文件的 ZIP：服务端暂存会话并列出清单，等用户确认后再入队（会话记录保留供刷新恢复）。
-  if (!response.task?.id && response.upload?.status === 'awaiting_confirmation') {
-    enterUploadConfirmation(response.upload)
-    return
-  }
-  if (!response.task?.id) throw new Error('服务端未返回审核任务。')
-  uploadStatus.value = '上传完成，审核已排队。'
-  await registerReviewTask(response.task)
-  attempt.queued = true
-  forgetUploadSession(attempt.id)
-  uploadOpen.value = false
-  showUploadQueuedToast(response.warning)
-}
-
-async function putUploadContent(attempt, file) {
-  let retriesLeft = 1
-  for (;;) {
-    assertNotCancelled(attempt)
-    try {
-      return await uploadReviewContent(attempt.id, file, {
-        signal: attempt.controller.signal,
-        onProgress: ({ loaded, total }) => {
-          uploadedBytes.value = loaded
-          uploadProgress.value = total ? Math.min(100, Math.round((loaded * 100) / total)) : 0
-          // 浏览器发完 ≠ 已入队：后面还要等校验和创建审核任务。
-          if (total && loaded >= total) uploadStatus.value = '上传完成，正在校验并创建审核任务…'
-        },
-      })
-    } catch (error) {
-      if (isCancelledError(error)) throw error
-      const info = readErrorInfo(error)
-      // 切换在入队阶段发现源域基准变化：只刷新源域，不自动重传整包。
-      if (info.code === 'REVIEW_SOURCE_BASE_RUN_STALE' && attempt.sourceDomain) {
-        try {
-          await refreshLatestBasis(attempt.systemId, attempt.sourceDomain)
-        } catch (_error) {
-          // 刷新失败不影响展示服务端给的失败原因。
-        }
-        throw error
-      }
-      if (info.code === 'REVIEW_DOMAIN_ALREADY_EXISTS' || info.code === 'REVIEW_DOMAIN_SOURCE_INVALID') {
-        const refreshDomain = info.code === 'REVIEW_DOMAIN_SOURCE_INVALID' ? attempt.sourceDomain : attempt.domain
-        try {
-          await refreshLatestBasis(attempt.systemId, refreshDomain)
-        } catch (_error) {
-          // 刷新失败不影响展示服务端给的失败原因。
-        }
-        throw error
-      }
-      if (STALE_BASIS_CODES.has(info.code) || BASIS_REQUIRED_CODES.has(info.code) || BASIS_DOMAIN_CODES.has(info.code)) {
-        // 入队前才发现基准有问题：服务端已把这个会话置为失败并清掉临时文件，
-        // 只能刷新轮次、由用户确认后重新提交，不自动重传整包。
-        try {
-          await refreshLatestBasis(attempt.systemId, attempt.domain)
-        } catch (_error) {
-          // 刷新失败不影响展示服务端给的失败原因。
-        }
-        throw error
-      }
-      if (retriesLeft > 0 && info.code === 'UPLOAD_BUSY' && await canResendContent(attempt.id)) {
-        retriesLeft -= 1
-        await waitBeforeRetry(attempt, info)
-        continue
-      }
-      throw error
-    }
-  }
-}
-
-// 请求失败后的收尾：先查会话，能入队的接着跟踪，有业务原因的优先展示业务原因。
-async function reportUploadFailure(attempt, error) {
-  if (attempt.id) {
-    try {
-      const { upload } = await fetchReviewUpload(attempt.id)
-      if (upload.review_task_id) {
-        const { task } = await fetchReviewTask(upload.review_task_id)
-        forgetUploadSession(attempt.id)
-        uploadOpen.value = false
-        // 跑得快的任务可能在响应丢失期间已经结束：走同一终态提示，而不是谎报“已排队”。
-        const terminal = await adoptUploadedTask(task)
-        if (!terminal) {
-          showToast({
-            title: '材料已上传，审核已排队',
-            message: '响应丢失但服务端已入队，正在跟踪审核进度。',
-            tone: 'ok',
-            icon: CircleCheck,
-          })
-        }
-        return
-      }
-      // 上传响应丢失但服务端已暂存待确认：恢复清单等待用户确认，不按失败处理，也不自动取消。
-      if (upload.status === 'awaiting_confirmation') {
-        attempt.awaitingCancellation = false
-        enterUploadConfirmation(upload)
-        return
-      }
-      if (upload.error_message) {
-        // 业务原因优先于网络层文案。
-        uploadError.value = `上传失败：${upload.error_message}`
-        attempt.awaitingCancellation = false
-        forgetUploadSession(attempt.id)
-        return
-      }
-      if (ACTIVE_UPLOAD_STATUSES.includes(upload.status)) {
-        attempt.awaitingCancellation = true
-        const wasOpen = uploadOpen.value
-        await cancelUpload()
-        if (attempt.cancelled) {
-          uploadError.value = readError(error, '上传失败，请稍后重试。')
-          uploadStatus.value = '上传失败，未完成的会话已清理。'
-          uploadOpen.value = wasOpen
-        }
-        return
-      }
-      forgetUploadSession(attempt.id)
-    } catch (_error) {
-      if (readErrorInfo(_error).status === 404) {
-        forgetUploadSession(attempt.id)
-      } else {
-        attempt.awaitingCancellation = true
-        uploadStatus.value = '上传状态未确认，请重试取消上传。'
-      }
-    }
-  }
-  uploadError.value = readError(error, '上传失败，请稍后重试。')
-}
-
-function showUploadQueuedToast(warning) {
-  if (warning?.message) {
-    // 202 带 warning 不是上传失败：文件和任务都已保存，只是审核服务暂未唤醒。
-    showToast({
-      title: '材料已上传，审核服务稍后唤醒',
-      message: warning.message,
-      tone: 'warn',
-      icon: Clock3,
-      action: { label: '查看任务', handler: () => { toast.value = null; handleNav('tasks') } },
-    })
-    return
-  }
-  showToast({
-    title: '材料已上传，审核已排队',
-    message: '审核在后台执行，完成后会自动提示结果。',
-    tone: 'ok',
-    icon: CircleCheck,
-    action: { label: '查看任务', handler: () => { toast.value = null; handleNav('tasks') } },
-  })
-}
-
-// ---- 待确认上传（旧版 Office 文件确认）----
-
-// 进入待确认状态：ZIP 已由服务端暂存，会话记录保留到 sessionStorage，刷新后靠 GET 恢复同一份清单。
-function enterUploadConfirmation(upload, saved = null) {
-  const id = upload?.id || saved?.id || ''
-  if (!id) return
-  if (uploadConfirmation.value?.id === id) {
-    uploadOpen.value = true
-    return
-  }
-  if (saved) {
-    uploadMode.value = saved.mode || 'new'
-    uploadSystem.value = systems.value.find((system) => system.id === saved.systemId) || null
-    uploadSystemName.value = upload.requested_system_name || saved.systemName || ''
-    uploadDomain.value = upload.requested_review_domain || saved.domain || ''
-    uploadInitialDomainAction.value = upload.material_domain_action || saved.domainAction || ''
-    uploadInitialSourceDomain.value = upload.source_review_domain || saved.sourceDomain || ''
-  }
-  uploadConfirmation.value = {
-    id,
-    fileName: upload?.file_name || saved?.fileName || uploadFileName.value || '材料',
-    fileSize: Number(upload?.file_size || saved?.fileSize || uploadFileSize.value) || 0,
-    legacyOfficeFiles: Array.isArray(upload?.legacy_office_files) ? upload.legacy_office_files.filter(Boolean) : [],
-    canContinue: upload?.can_continue === true,
-    restored: Boolean(saved),
-    confirming: false,
-    discarding: false,
-    error: '',
-  }
-  uploadError.value = ''
-  uploadNotice.value = ''
-  uploadStatus.value = ''
-  uploadOpen.value = true
-}
-
-// 会话记录与待确认面板同步：记录还在但面板没开时才提示「取消上次上传」。
-function syncRecoveryRequired() {
-  uploadRecoveryRequired.value = Boolean(readUploadSession()?.id) && !uploadConfirmation.value
-}
-
-// 释放待确认面板：清掉记录并给出后续提示（message 为空则不打扰）；确认入队、取消、过期都走这里。
-function releaseUploadConfirmation(confirmation, message, { notice = false } = {}) {
-  forgetUploadSession(confirmation.id)
-  if (uploadConfirmation.value?.id === confirmation.id) uploadConfirmation.value = null
-  uploadStatus.value = ''
-  if (message) {
-    if (notice) uploadNotice.value = message
-    else uploadError.value = message
-  }
-  syncRecoveryRequired()
-}
-
-const discardedUploadNotice = '已取消待确认上传，请重新选择压缩包。'
-
-// 确认/取消成功后发现任务已存在（幂等重试或响应丢失后接管）：注册任务并只提示一次。
-// 任务若已结束，走与轮询相同的终态入口，避免重复通知。
-async function adoptQueuedUpload(confirmation, { task = null, taskId = '', warning = null } = {}) {
-  if (!task?.id && taskId) {
-    try {
-      ({ task } = await fetchReviewTask(taskId))
-    } catch (_error) {
-      await Promise.all([refreshActiveReviewTasks(), refreshRecentReviewTasks()])
-    }
-  }
-  forgetUploadSession(confirmation.id)
-  if (uploadConfirmation.value?.id === confirmation.id) uploadConfirmation.value = null
-  uploadError.value = ''
-  uploadNotice.value = ''
-  uploadStatus.value = ''
-  syncRecoveryRequired()
-  uploadOpen.value = false
-  if (!task?.id) {
-    showUploadQueuedToast(warning)
-    return
-  }
-  const terminal = await adoptUploadedTask(task)
-  if (!terminal) showUploadQueuedToast(warning)
-}
-
-// 「继续预审」：同一 ZIP 入队新任务并跳过旧格式文件；确认幂等，重试返回同一任务。
-async function confirmUploadContinuation() {
-  const confirmation = uploadConfirmation.value
-  if (!confirmation?.canContinue || confirmation.confirming || confirmation.discarding) return
-  confirmation.confirming = true
-  confirmation.error = ''
-  try {
-    const { upload, task, warning } = await confirmReviewUpload(confirmation.id)
-    const taskId = task?.id || upload?.review_task_id
-    if (!taskId) throw new Error('服务端未返回审核任务。')
-    await adoptQueuedUpload(confirmation, { task, taskId, warning })
-  } catch (error) {
-    await reconcileUploadConfirmation(confirmation, error, '确认继续预审失败，请重试。')
-  } finally {
-    if (uploadConfirmation.value === confirmation) confirmation.confirming = false
-  }
-}
-
-// 「修改后重新上传」：取消待确认会话并释放 ZIP；成功后表单值保留、清空文件选择，用户重新选包。
-// 防重入：确认或取消进行中时忽略再次触发。
-async function discardUploadConfirmation() {
-  const confirmation = uploadConfirmation.value
-  if (!confirmation || confirmation.confirming || confirmation.discarding) return
-  confirmation.discarding = true
-  confirmation.error = ''
-  try {
-    const { upload } = await cancelReviewUpload(confirmation.id)
-    if (upload?.status !== 'cancelled') throw new Error('服务端未确认取消。')
-    releaseUploadConfirmation(confirmation, discardedUploadNotice, { notice: true })
-  } catch (error) {
-    await reconcileUploadConfirmation(confirmation, error, '取消待确认上传失败，请重试。')
-  } finally {
-    if (uploadConfirmation.value === confirmation) confirmation.discarding = false
-  }
-}
-
-// 确认或取消的响应丢失时，以同一个上传会话的状态为准。
-async function reconcileUploadConfirmation(confirmation, error, fallbackMessage) {
-  let upload = null
-  try {
-    ({ upload } = await fetchReviewUpload(confirmation.id))
-  } catch (lookupError) {
-    if (readErrorInfo(lookupError).status === 404) {
-      releaseUploadConfirmation(confirmation, '待确认上传已过期或不存在，请重新选择压缩包。')
-      return
-    }
-    confirmation.error = `${readError(error, fallbackMessage)} 状态未确认，请稍后重试。`
-    return
-  }
-  if (upload?.status === 'awaiting_confirmation') {
-    // 队列满（429）等可重试错误：清单保留，按钮解除防重入后可再次确认。
-    confirmation.error = readError(error, fallbackMessage)
-    return
-  }
-  await settleUploadConfirmation(confirmation, upload)
-}
-
-async function settleUploadConfirmation(confirmation, upload) {
-  if (upload?.review_task_id) {
-    await adoptQueuedUpload(confirmation, { taskId: upload.review_task_id })
-    return
-  }
-  if (upload?.status === 'cancelled') {
-    releaseUploadConfirmation(confirmation, discardedUploadNotice, { notice: true })
-    return
-  }
-  releaseUploadConfirmation(confirmation, upload?.error_message ? `待确认上传已失效：${upload.error_message}` : '待确认上传已失效，请重新选择压缩包。')
-}
-
-async function cancelUpload() {
-  if (!reviewSubmitting.value) {
-    uploadOpen.value = false
-    return
-  }
-  const attempt = uploadAttempt
-  if (!attempt) return false
-  if (attempt.cancelling) return attempt.cancelling
-  attempt.cancelRequested = true
-  uploadStatus.value = '正在取消上传…'
-  if (!attempt.id) {
-    if (attempt.retryController) {
-      attempt.cancelled = true
-      attempt.retryController.abort()
-      uploadOpen.value = false
-    }
-    return attempt.cancelled
-  }
-  attempt.cancelling = (async () => {
-    try {
-      // 先让服务端确认取消，再中止内容请求；重复取消是幂等的。
-      const { upload } = await cancelReviewUpload(attempt.id)
-      if (upload?.status !== 'cancelled') throw new Error('服务端未确认取消。')
-      attempt.cancelled = true
-      attempt.awaitingCancellation = false
-      forgetUploadSession(attempt.id)
-      attempt.controller.abort()
-      attempt.retryController?.abort()
-      uploadOpen.value = false
-    } catch (error) {
-      uploadError.value = readError(error, '取消上传失败，请重试。')
-      try {
-        const { upload } = await fetchReviewUpload(attempt.id)
-        if (upload.review_task_id) {
-          const { task } = await fetchReviewTask(upload.review_task_id)
-          attempt.queued = true
-          attempt.awaitingCancellation = false
-          attempt.controller.abort()
-          attempt.retryController?.abort()
-          forgetUploadSession(attempt.id)
-          uploadOpen.value = false
-          const terminal = await adoptUploadedTask(task)
-          if (!terminal) showUploadQueuedToast()
-        } else if (upload.status === 'cancelled' || (upload.status === 'failed' && upload.error_code !== 'UPLOAD_CLIENT_DISCONNECTED')) {
-          attempt.cancelled = true
-          attempt.awaitingCancellation = false
-          forgetUploadSession(attempt.id)
-          attempt.controller.abort()
-          attempt.retryController?.abort()
-          if (upload.status === 'cancelled') uploadOpen.value = false
-          else {
-            uploadError.value = `上传失败：${upload.error_message || '请重新提交材料。'}`
-            uploadOpen.value = true
-          }
-        }
-      } catch (lookupError) {
-        if (readErrorInfo(lookupError).status === 404) {
-          attempt.cancelled = true
-          attempt.awaitingCancellation = false
-          forgetUploadSession(attempt.id)
-          attempt.controller.abort()
-          attempt.retryController?.abort()
-          uploadError.value = '上传会话已不存在，请重新提交材料。'
-          uploadOpen.value = true
-        }
-      }
-      attempt.cancelRequested = false
-      if (!attempt.cancelled && !attempt.queued) {
-        uploadStatus.value = attempt.running && !attempt.awaitingCancellation
-          ? '取消未确认，正在等待上传结果…'
-          : '取消未确认，请重试取消上传。'
-      }
-    }
-  })()
-  await attempt.cancelling
-  attempt.cancelling = null
-  if (!attempt.running && (attempt.cancelled || attempt.queued) && uploadAttempt === attempt) {
-    uploadAttempt = null
-    reviewSubmitting.value = false
-  }
-  return attempt.cancelled || attempt.queued
-}
-
-// 上传流程里查到已有审核任务时统一入口：已结束的沿用原终态通知（不登记，避免轮询再提示一次），
-// 进行中的照常进任务列表继续跟踪。返回 true 表示已按终态处理。
-async function adoptUploadedTask(task) {
-  if (!task?.id) return false
-  if (task.status === 'succeeded' || task.status === 'failed') {
-    await handleTaskTerminal(task)
-    return true
-  }
-  await registerReviewTask(task)
-  return false
-}
-
-async function viewTaskReport(task) {
-  if (!task?.system_id || !task?.review_run_id) return
-  if (!navigateTo('system')) return
-  activeTab.value = 'report'
-  await selectSystem(task.system_id)
-  // 从任务列表进来是要看这一轮的结论，所以直接落到单轮快照（换系统会重置成聚合，故放在后面设置）。
-  reviewMode.value = 'single'
-  await selectRun(task.review_run_id)
-  await alignScopeToRun(task.review_run_id)
+function viewTaskReport(task, tab = 'report') {
+  if (!task?.system_id || !task.review_run_id) return
+  if (activeNav.value === 'tasks') taskList.mark(task.id, tab)
+  return enterSystem(task.system_id, { runId: task.review_run_id, tab })
 }
 
 async function resubmitTask(task) {
@@ -2060,180 +1325,62 @@ async function resubmitTask(task) {
     return
   }
   if (!task?.system_id) return
-  if (!navigateTo('system')) return
   const mode = task.task_type === 'recheck' ? 'recheck' : 'full'
   // 失败任务保留当时的操作意图：切换失败重提时仍默认切换，源域也带回去。
   const options = mode === 'full'
     ? { action: task?.material_domain_action || '', sourceDomain: task?.source_review_domain || '' }
     : {}
-  await ensureSystemView(task.system_id)
+  if (!await enterSystem(task.system_id)) return
   openUpload(mode, domain, '', options)
 }
 
-let uploadRecoveryPromise = null
-
-async function recoverUploadSession(cancelActive = false) {
-  if (uploadRecoveryPromise) {
-    await uploadRecoveryPromise
-    if (!cancelActive) return
-  }
-  const saved = readUploadSession()
-  if (!saved?.id || reviewSubmitting.value) return
-  uploadRecoveryRequired.value = true
-  uploadRecoveryPromise = restoreUploadSession(saved, cancelActive)
-  try {
-    await uploadRecoveryPromise
-  } finally {
-    uploadRecoveryPromise = null
-    syncRecoveryRequired()
-  }
+// 静默刷新期间用户可能离开详情或改看同一系统的其他轮次。导航优先。
+function currentDetail(id, generation) {
+  return !workbenchUnmounted && generation === detailGeneration && activeNav.value === 'system' && systemId.value === id
 }
 
-async function restoreUploadSession(saved, cancelActive) {
-  const confirmation = uploadConfirmation.value
-  if (confirmation?.confirming || confirmation?.discarding) return
-  let upload = null
-  try {
-    ({ upload } = await fetchReviewUpload(saved.id))
-  } catch (error) {
-    if (confirmation && (uploadConfirmation.value !== confirmation || confirmation.confirming || confirmation.discarding)) return
-    if (readErrorInfo(error).status === 404) {
-      if (confirmation?.id === saved.id) {
-        releaseUploadConfirmation(confirmation, '待确认上传已过期或不存在，请重新选择压缩包。')
-      } else forgetUploadSession(saved.id)
-    } else showUploadRecoveryError(error)
-    return
-  }
-
-  if (confirmation && (uploadConfirmation.value !== confirmation || confirmation.confirming || confirmation.discarding)) return
-  if (upload.status === 'awaiting_confirmation') {
-    enterUploadConfirmation(upload, saved)
-    return
-  }
-  if (confirmation?.id === saved.id) {
-    await settleUploadConfirmation(confirmation, upload)
-    return
-  }
-
-  if (cancelActive && (ACTIVE_UPLOAD_STATUSES.includes(upload.status) || upload.error_code === 'UPLOAD_CLIENT_DISCONNECTED')) {
-    try {
-      ({ upload } = await cancelReviewUpload(saved.id))
-    } catch (_error) {
-      // 多半是已经入队：重新查一次，以服务端状态为准，只重试这一次，不循环。
-      try {
-        ({ upload } = await fetchReviewUpload(saved.id))
-      } catch (_error2) {
-        showUploadRecoveryError(_error2)
+function refreshTaskSystem(task) {
+  const generation = detailGeneration
+  return applySystemsRefresh(task.system_id, {
+    withDetail: !!task.system_id && currentDetail(task.system_id, generation),
+    refreshDetail(id) {
+      if (!currentDetail(id, generation)) return
+      if (loadingSelection) {
+        if (!detailError.value && loadingSelection.current()) {
+          loadingSelection.finishedTasks ??= []
+          loadingSelection.finishedTasks.push(task)
+        }
         return
       }
-    }
-  }
-
-  const label = saved.fileName || upload.file_name || '材料'
-  const retryAction = saved.mode ? {
-    label: '重新提交',
-    handler: () => { toast.value = null; resumeSavedUpload(saved) },
-  } : null
-
-  if (ACTIVE_UPLOAD_STATUSES.includes(upload.status)) {
-    uploadError.value = cancelActive
-      ? '上次上传尚未确认取消，请重试。'
-      : '上次上传仍有未完成的会话。如果其他页面仍在上传，请等待；否则请取消上次上传后重新提交。'
-    showToast({
-      title: cancelActive ? '取消未确认' : '发现上次上传',
-      message: `《${label}》${cancelActive ? '尚未确认取消。' : '仍有未完成的会话。'}如果其他页面仍在上传，请等待；否则可取消后重新提交。`,
-      tone: 'warn',
-      icon: Clock3,
-      action: { label: '取消上次上传', handler: () => recoverUploadSession(true) },
-    })
-    return
-  }
-
-  if (upload.review_task_id) {
-    try {
-      const { task } = await fetchReviewTask(upload.review_task_id)
-      if (task.status === 'succeeded' || task.status === 'failed') {
-        // 页面关着的时候已经跑完：复用终态提示与“重新提交”入口。
-        // 不放进活动任务列表，否则下一轮轮询会把它当成刚刚结束的任务再提示一次。
-        await handleTaskTerminal(task)
-      } else {
-        await registerReviewTask(task)
-        showToast({
-          title: '已恢复上次上传',
-          message: `《${label}》已进入审核队列，正在跟踪进度。`,
-          tone: 'ok',
-          icon: CircleCheck,
-          action: { label: '查看任务', handler: () => { toast.value = null; handleNav('tasks') } },
-        })
-      }
-      forgetUploadSession(saved.id)
-    } catch (_error) {
-      showToast({
-        title: '材料已入队',
-        message: `《${label}》的审核任务暂时查询失败，请重试查看。`,
-        tone: 'warn',
-        icon: Clock3,
-        action: { label: '重试查看', handler: () => recoverUploadSession() },
-      })
-    }
-    return
-  }
-
-  if (upload.status === 'failed') {
-    forgetUploadSession(saved.id)
-    uploadError.value = ''
-    const interrupted = upload.error_code === 'UPLOAD_INTERRUPTED'
-    showToast({
-      title: interrupted ? '上次上传被中断' : '上次上传失败',
-      message: `《${label}》：${upload.error_message || '请重新提交材料。'}`,
-      tone: 'bad',
-      icon: CircleX,
-      action: retryAction,
-    })
-    return
-  }
-
-  if (upload.status === 'cancelled') {
-    forgetUploadSession(saved.id)
-    uploadError.value = ''
-    showToast({
-      title: '上次上传没有传完',
-      message: `《${label}》已取消，请重新提交。`,
-      tone: 'warn',
-      icon: Clock3,
-      action: retryAction,
-    })
-  }
-}
-
-function showUploadRecoveryError(error) {
-  uploadError.value = readError(error, '上次上传状态查询失败，请稍后重试。')
-  showToast({
-    title: '上次上传状态查询失败',
-    message: readError(error, '请稍后重试，上传记录已保留。'),
-    tone: 'warn',
-    icon: Clock3,
-    action: { label: '重试查看', handler: () => recoverUploadSession() },
+      return refreshTaskHistory(id, [task], generation)
+    },
   })
 }
 
-// 恢复提示里的“重新提交”：先把系统选回来，复审才能取到最新基准；并把当时的审核类别带回去。
-async function resumeSavedUpload(saved) {
-  if (saved.mode === 'new' || !saved.systemId) {
-    openUpload('new', saved.domain, saved.systemName || '')
+async function refreshTaskHistory(id, tasks, generation) {
+  const previous = displacedRun.value
+  if (!await loadRuns(id) || !currentDetail(id, generation)) return
+  dataEpoch.value += 1
+  // 以提交历史更新时真正被移走的选中轮次为准。全部域汇总和其他域的旧轮不跟随任务跳转。
+  const gone = displacedRun.value
+  if (gone && gone !== previous && gone.systemId === id && !gone.to && !runId.value && !isAggregate.value) {
+    const task = tasks.findLast(item => item.material_domain_action === 'switch_domain' && item.domain_switch_applied
+      && reviewDomainOf(gone.domain) === reviewDomainOf(item.source_review_domain))
+    if (!task) return
+    const target = reviewDomainOf(task.requested_review_domain || task.requested_domain)
+    const result = runs.value.find(run => run.id === task.review_run_id && run.system_id === task.system_id
+      && reviewDomainOf(run.review_domain || run.domain) === target)
+    if (!target || !result) return
+    missingRound.value = ''
+    reviewItemsStatus.value = ''
+    reviewMode.value = 'single'
+    syncSystemReviewScope(target)
+    await selectRun(result.id)
     return
   }
-  try {
-    // 只要把系统选回来供投递使用，不预取详情。
-    selectSystemOnly(saved.systemId)
-  } catch (_error) {
-    // 系统已不存在时仍按原类型打开弹窗，由提交时的校验给出提示。
-  }
-  // 恢复当时的操作意图；源域已不存在时弹窗会要求重新选择，不静默改成新增。
-  openUpload(saved.mode, saved.domain, '', {
-    action: saved.domainAction || '',
-    sourceDomain: saved.sourceDomain || '',
-  })
+  if (detailError.value) return
+  await ensureReviewLoaded({ keepPage: true })
+  if (currentDetail(id, generation)) await ensureSelectedReport()
 }
 
 const handledTerminalTaskIds = new Set()
@@ -2245,29 +1392,7 @@ async function handleTaskTerminal(task) {
   handledTerminalTaskIds.add(taskKey)
   const switchApplied = task?.material_domain_action === 'switch_domain' && Boolean(task?.domain_switch_applied)
   try {
-    const onDetailPage = activeNav.value === 'system'
-    await applySystemsRefresh(task.system_id, { withDetail: onDetailPage })
-    // 新轮次会改变该域的整体统计，详情页正看着这个系统时同步刷新聚合视图。
-    // 不在详情页时只对齐列表，不为全局页面预取历史/报告/汇总/检查项。
-    if (onDetailPage && task.system_id && task.system_id === systemId.value) {
-      // 聚合视图下 systemId/runId/域可能都不变，用 epoch 强制提取、监控和交维进度重新取数。
-      dataEpoch.value += 1
-      if (switchApplied) {
-        // 源域已删除：查看范围、选中轮次和筛选都回到新目标域。
-        reviewItemsStatus.value = ''
-        const targetDomain = task.requested_review_domain || task.requested_domain || ''
-        if (targetDomain) {
-          reviewMode.value = 'single'
-          await changeReviewScope(targetDomain)
-          if (task.review_run_id) await selectRun(task.review_run_id)
-        } else {
-          await ensureReviewLoaded()
-        }
-      } else {
-        await ensureReviewLoaded()
-      }
-      await ensureSelectedReport()
-    }
+    await refreshTaskSystem(task)
   } catch (error) {
     console.warn('refresh after task failed', error)
   }
@@ -2282,7 +1407,7 @@ async function handleTaskTerminal(task) {
       const reviewNote = task.review_status === 'failed' ? '审核结论未通过，但切换已保存' : '审核已完成'
       showToast({
         title: '材料域切换已生效',
-        message: `${sourceLabel} → ${targetLabel} 已保存：${reviewNote}。${sourceLabel} 的历史已删除，其他域不受影响；新域索引和台账可能仍在后台处理。`,
+        message: `${sourceLabel} → ${targetLabel} 已保存：${reviewNote}。${sourceLabel} 的历史已删除，其他域不受影响。新域索引和台账可能仍在后台处理。${task.contact_notice || ''}`,
         tone: 'ok',
         icon: CircleCheck,
         action: task.system_id && task.review_run_id ? {
@@ -2293,10 +1418,25 @@ async function handleTaskTerminal(task) {
           },
         } : null,
       })
+    } else if (task.contact_notice) {
+      showToast({
+        title: '审核完成，负责人待核对',
+        message: task.contact_notice,
+        tone: 'warn',
+        icon: Users,
+        action: task.system_id ? {
+          label: '核对负责人',
+          handler: () => {
+            toast.value = null
+            viewTaskContacts(task)
+          },
+        } : null,
+      })
     } else {
+      const score = scoreValue(task.average_score)
       showToast({
         title: '材料审核已完成',
-        message: `${task.source_file_name} 审核完成${task.average_score ? `（得分 ${task.average_score} 分）` : ''}${domainNote ? `，${domainNote}` : ''}`,
+        message: `${task.source_file_name} 审核完成${score !== null ? `（得分 ${score} 分）` : ''}${domainNote ? `，${domainNote}` : ''}`,
         tone: 'ok',
         icon: CircleCheck,
         action: task.system_id && task.review_run_id ? {
@@ -2344,10 +1484,16 @@ async function handleTaskTerminal(task) {
 
 function beginForcePass() {
   const domain = scopedDomain.value
-  const baseRunId = domainLatestRunId(domain)
-  if (!domain || !baseRunId || (!isAggregate.value && runId.value !== baseRunId)) return
-  forcePassTarget.value = { systemId: systemId.value, domain, baseRunId, name: selectedSystem.value?.display_name || selectedSystem.value?.system_name || '该系统' }
-  forcePassError.value = ''
+  const run = selectedRun.value
+  if (forcePassSubmitting.value || forcePassConfirming.value || pendingDecision.value
+    || !selectedRunIsDomainLatest.value || !domain || run?.status !== 'failed') return
+  forcePassTarget.value = {
+    systemId: systemId.value, domain, baseRunId: run.id, runNo: run.run_no,
+    name: selectedSystem.value?.display_name || selectedSystem.value?.system_name || '该系统',
+  }
+  forcePassError.value = unresolvedDecisions.get(run.id) || ''
+  forcePassReason.value = ''
+  forcePassStale.value = Boolean(forcePassError.value)
   forcePassConfirming.value = true
 }
 
@@ -2358,64 +1504,120 @@ function cancelForcePass() {
   forcePassError.value = ''
 }
 
-async function confirmForcePass() {
+async function reloadDecision() {
   const target = forcePassTarget.value
   if (!target || forcePassSubmitting.value) return
-  if (systemId.value !== target.systemId || scopedDomain.value !== target.domain
-    || domainLatestRunId(target.domain) !== target.baseRunId
-    || (!isAggregate.value && runId.value !== target.baseRunId)) {
-    forcePassError.value = '当前系统、材料域或轮次已变化，请重新确认。'
-    return
-  }
   forcePassSubmitting.value = true
-  forcePassError.value = ''
   try {
-    const result = await forcePassSystem(target.systemId, target.domain)
-    forcePassConfirming.value = false
     await refreshAll()
-    if (systemId.value === target.systemId && scopedDomain.value === target.domain && result.run?.id) {
-      await selectRun(result.run.id)
+    if (activeNav.value !== 'system' || systemId.value !== target.systemId || scopedDomain.value !== target.domain
+      || runId.value !== target.baseRunId || systemsError.value || runsError.value) return
+    const latest = domainLatestRunId(target.domain)
+    if (!latest || !runs.value.some(run => run.id === latest)) return
+    await selectRun(latest)
+    if (reportError.value) return
+    unresolvedDecisions.delete(target.baseRunId)
+    if (forcePassTarget.value === target) {
+      forcePassConfirming.value = false
+      forcePassTarget.value = null
     }
-    showToast({
-      title: '人工确认已生效',
-      message: `${target.name} 的 ${reviewDomainLabel(target.domain)} 已人工确认为通过`,
-      tone: 'ok',
-      icon: ShieldCheck,
-    })
-  } catch (error) {
-    forcePassError.value = readError(error, '人工确认通过失败，请稍后重试。')
   } finally {
     forcePassSubmitting.value = false
   }
 }
 
-async function downloadReport(format) {
-  if (!runId.value || downloading.value[format]) return
-  if (!['pdf', 'xlsx'].includes(format)) return
-  downloading.value = { ...downloading.value, [format]: true }
-  downloadError.value = ''
+async function confirmForcePass() {
+  const target = forcePassTarget.value
+  if (!target || forcePassSubmitting.value || forcePassStale.value || !forcePassReason.value.trim()) return
+  if (systemId.value !== target.systemId || scopedDomain.value !== target.domain
+    || !selectedRunIsDomainLatest.value || selectedRun.value?.status !== 'failed'
+    || runId.value !== target.baseRunId) {
+    forcePassStale.value = true
+    forcePassError.value = '当前系统、材料域或轮次已变化，请刷新后重新确认。'
+    return
+  }
+  forcePassSubmitting.value = true
+  forcePassError.value = ''
+  let result
   try {
-    const download = format === 'pdf' ? downloadReviewRunPdf : downloadReviewRunXlsx
-    const { blob, filename } = await download(runId.value)
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = filename
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    URL.revokeObjectURL(url)
+    result = await forcePassSystem(target.systemId, target.domain, target.baseRunId, forcePassReason.value.trim())
   } catch (error) {
-    downloadError.value = await readBlobError(error, `${format.toUpperCase()} 报告下载失败。`)
+    const status = error.response?.status
+    const unknown = !status || status === 408 || status >= 500
+    const stale = unknown || status === 409
+    const message = unknown
+      ? '确认结果未知，请刷新后查看最新轮次，避免重复操作。'
+      : readError(error, '人工确认通过失败。')
+    if (stale && !workbenchUnmounted) unresolvedDecisions.set(target.baseRunId, message)
+    if (forcePassTarget.value === target) {
+      forcePassStale.value = stale
+      forcePassError.value = message
+    }
+    forcePassSubmitting.value = false
+    return
+  }
+  if (workbenchUnmounted) return
+  if (forcePassTarget.value === target) {
+    forcePassConfirming.value = false
+    forcePassTarget.value = null
+  }
+  const decision = { ...target, resultId: result?.run?.id }
+  committedDecisions.value.set(target.baseRunId, decision)
+  showToast({
+    title: '人工确认已生效',
+    message: `${target.name} 的 ${reviewDomainLabel(target.domain)} 已人工确认为通过`,
+    tone: 'ok',
+    icon: ShieldCheck,
+  })
+  await refreshCommittedDecision(decision)
+}
+
+// Once accepted, only retry reads. Never select an id absent from this system's history.
+async function refreshCommittedDecision(decision) {
+  const { systemId: id, domain, baseRunId, resultId } = decision
+  forcePassSubmitting.value = true
+  try {
+    const withDetail = activeNav.value === 'system' && systemId.value === id
+    if (withDetail) systemsError.value = ''
+    await applySystemsRefresh(id, { withDetail })
+    if (!withDetail || workbenchUnmounted || systemId.value !== id || systemsError.value || runsError.value) return
+    if (!runs.value.some(run => run.id === resultId && reviewDomainOf(run.review_domain || run.domain) === reviewDomainOf(domain))) return
+    committedDecisions.value.delete(baseRunId)
+    if (activeNav.value === 'system' && scopedDomain.value === domain && runId.value === baseRunId) {
+      await selectRun(resultId)
+    }
+  } catch (error) {
+    if (systemId.value === id) systemsError.value = readError(error, '最新结果尚未加载。')
   } finally {
-    downloading.value = { ...downloading.value, [format]: false }
+    forcePassSubmitting.value = false
   }
 }
 
+const downloadContext = computed(() => {
+  if (activeNav.value !== 'system' || activeTab.value !== 'report' || isAggregate.value || !runId.value
+    || resolvingHistory.value || runsLoading.value || detailError.value || selectedRun.value?.id !== runId.value) return null
+  return { systemId: systemId.value, runId: runId.value }
+})
+const { downloadReport, downloadError, downloading } = useReportDownloads(downloadContext, () => appProps.interactionPaused)
+
 // 域集合变化（换系统、新增材料域、域被移除）后把范围收拢到仍可选的值：
 // 单域系统锁定到那一个域；从单域变成多域或系统新增了域，都回到「全部域」看汇总，否则刚登记的域在统计里看不到。
+watch(displacedRun, change => {
+  if (!change || activeNav.value !== 'system' || isAggregate.value || loadingSelection) return
+  const domain = reviewDomainLabel(change.domain)
+  if (!change.to) {
+    missingRound.value = `${domain}第 ${change.from} 轮已移除，请选择最新结果。`
+    return
+  }
+  showToast({
+    title: '审核历史已更新',
+    message: `${domain}第 ${change.from} 轮已移除，已定位到该域第 ${change.to} 轮。`,
+    tone: 'warn', icon: Clock3,
+  })
+}, { flush: 'sync' })
+
 watch(reviewScopeOptions, (options, previous) => {
-  if (activeNav.value !== 'system' || !options.length || !systemId.value) return
+  if (activeNav.value !== 'system' || !options.length || !systemId.value || loadingSelection || runsLoading.value || detailError.value) return
   const values = options.map((option) => option.value)
   const before = previous?.length || 0
   if (!values.includes(reviewScope.value)) {
@@ -2426,30 +1628,23 @@ watch(reviewScopeOptions, (options, previous) => {
   if (before > 0 && options.length > before && reviewScope.value === 'all') changeReviewScope('all')
 })
 
-// 选中系统变化时回到报告页与聚合视图；聚合数据按新系统重新拉取。
-watch(systemId, () => {
-  contactsRequest += 1
-  contactsController?.abort()
-  contactItems.value = []
-  contactsLoadedSystemId = null
-  contactsLoading.value = false
-}, { flush: 'sync' })
-
 watch([systemId, runId, reviewScope], () => {
+  if (reportFocusItem.value && (isAggregate.value || reportFocusItem.value.runId !== runId.value)) reportFocusItem.value = null
   forcePassConfirming.value = false
   forcePassTarget.value = null
+  forcePassReason.value = ''
 })
 
 // 选中系统变化只重置本地视图状态。详情数据由打开详情的入口（导航、抽屉、任务/时间线跳转）
 // 显式加载，避免在概览或设置页被默认系统顺带预取。
-watch(systemId, (value) => {
-  if (!value) return
+watch(systemId, () => {
+  fieldsItem.value = null
   evidenceItem.value = null
   forcePassConfirming.value = false
   reviewMode.value = 'aggregate'
   clearSystemReview()
   if (activeNav.value === 'system') activeTab.value = 'report'
-})
+}, { flush: 'sync' })
 
 const hasBlockingOverlay = computed(() => Boolean(
   uploadChecklistOpen.value
@@ -2465,9 +1660,12 @@ watch(hasBlockingOverlay, (blocked) => {
 })
 
 function handleGlobalShortcut(event) {
+  if (event.defaultPrevented || event.isComposing || appProps.interactionPaused) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-    if (!paletteOpen.value && (hasBlockingOverlay.value || document.querySelector('dialog[open]'))) {
-      return
+    if (!paletteOpen.value) {
+      if (hasBlockingOverlay.value || navOpen.value || event.target?.isContentEditable
+        || event.target?.closest?.('input, textarea, select, [role="textbox"]')
+        || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
     }
     event.preventDefault()
     paletteOpen.value = !paletteOpen.value
@@ -2477,8 +1675,6 @@ function handleGlobalShortcut(event) {
 // 系统列表与审核任务互不依赖，首屏并行发起，避免串行等待。
 // 首屏只取登记簿与任务列表：不自动选中默认系统，因此概览/设置不会带出历史、报告、汇总或检查项。
 onMounted(async () => {
-  if (activeNav.value === 'settings') writeNavigation(navigationUrl, 'settings', true)
-  window.addEventListener('popstate', handleLocationChange)
   window.addEventListener('keydown', handleGlobalShortcut)
   await Promise.all([loadSystems(), startReviewTasks()])
   // 首屏数据就绪后再处理上次没走完的上传：注册任务会刷新活动任务列表，
@@ -2488,11 +1684,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   workbenchUnmounted = true
-  window.removeEventListener('popstate', handleLocationChange)
   window.removeEventListener('keydown', handleGlobalShortcut)
-  window.removeEventListener('beforeunload', beforeSettingsUnload)
   clearTimeout(toastTimer)
-  contactsRequest += 1
-  contactsController?.abort()
 })
 </script>

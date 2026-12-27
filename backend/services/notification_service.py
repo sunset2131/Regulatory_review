@@ -8,12 +8,13 @@ from datetime import UTC, datetime
 from html import escape
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from config import NOTIFICATION_ENABLED, setting
-from db.models import ReviewMilestoneSummary, ReviewNotification, ReviewRun, SystemContact
+from db.models import ReviewMilestoneSummary, ReviewNotification, ReviewRun, ReviewTask, SystemContact
 
+from .contact_delivery_lock import delivery_guard
 from .contact_service import get_enabled_contacts
 from .email_service import send_email
 from .pdf_report import build_review_pdf
@@ -37,6 +38,17 @@ def list_review_run_notifications(db: Session, run_id: int) -> dict | None:
 
 
 def send_review_run_notification(db: Session, run_id: int) -> dict:
+    # A worker supplies a fresh Session. Pin the connection across the short
+    # attempt/outcome commits so session-level guards also work with pool_size=1.
+    bind = db.get_bind()
+    if bind.dialect.name == "postgresql" and not db.in_transaction() and hasattr(bind, "connect"):
+        with bind.connect() as connection, Session(bind=connection) as delivery:
+            delivery.info["mail_guard_connection"] = connection
+            return _deliver_guarded(delivery, run_id)
+    return _deliver_guarded(db, run_id)
+
+
+def _deliver_guarded(db: Session, run_id: int) -> dict:
     from services.review_domain_lock import notification_domain_guard
     run = db.get(ReviewRun, run_id)
     if run is None:
@@ -66,14 +78,23 @@ def _send_review_run_notification(db: Session, run_id: int) -> dict:
     if not setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
         return {"status": "skipped", "reason": "notification_disabled", "run_id": run.id}
 
-    contacts = get_enabled_contacts(db, run.system_id)
-    if not contacts:
+    if run.notification_contacts_version is None or run.notification_contacts_version != system.contacts_version:
+        return _finish_changed_delivery(db, run, [])
+    recipients = [(row.id, row.email) for row in get_enabled_contacts(db, run.system_id)]
+    if not recipients:
         return {
             "status": "skipped",
             "reason": "no_enabled_contacts",
             "run_id": run.id,
             "system_id": run.system_id,
         }
+
+    # A temporary lock conflict can cause the dispatcher to resume a partial
+    # send. A previous delivery attempt (including an SMTP failure) is final.
+    attempted = set(db.scalars(select(ReviewNotification.email).where(ReviewNotification.run_id == run.id)))
+    recipients = [(key, email) for key, email in recipients if email not in attempted]
+    if not recipients:
+        return {"status": "skipped", "reason": "already_attempted", "run_id": run.id}
 
     merged_report = _load_merged_report(run)
     display_name = system.system_alias or system.system_name
@@ -88,72 +109,94 @@ def _send_review_run_notification(db: Session, run_id: int) -> dict:
     try:
         pdf_bytes = build_review_pdf(run, merged_report, progress=progress)
     except Exception:
-        if not setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
-            return {"status": "skipped", "reason": "notification_disabled", "run_id": run.id}
-        results = [
-            _write_notification(
-                db=db,
-                run=run,
-                contact=contact,
-                status="failed",
-                error_message="PDF 报告生成失败",
-            )
-            for contact in contacts
-        ]
-        db.commit()
-        return _summary(run, results, reason="pdf_generation_failed")
+        pdf_bytes = None
 
     attachment = {
         "filename": f"review-run-{run.id}-report.pdf",
         "content_bytes": pdf_bytes,
         "mime_type": PDF_MIME_TYPE,
     }
-
     results = []
-    reason = None
-    for contact in contacts:
+    reason = "pdf_generation_failed" if pdf_bytes is None else None
+    system_id = run.system_id
+    for contact_id, email in recipients:
         if not setting("NOTIFICATION_ENABLED", NOTIFICATION_ENABLED):
             reason = "notification_disabled"
             break
-        try:
-            outcome = send_email(
-                to_addresses=[contact.email],
-                subject=subject,
-                html_body=html_body,
-                attachments=[attachment],
-            )
-            if isinstance(outcome, dict) and outcome.get("status") == "skipped":
-                reason = outcome.get("reason", "notification_disabled")
+        with delivery_guard(db, system_id) as acquired:
+            if not acquired:
+                reason = "domain_busy"
                 break
-            result = _write_notification(
-                db=db,
-                run=run,
-                contact=contact,
-                status="sent",
-            )
-        except Exception:
-            result = _write_notification(
-                db=db,
-                run=run,
-                contact=contact,
-                status="failed",
-                error_message="SMTP 邮件发送失败",
-            )
-        db.commit()
-        results.append(result)
+            # PDF generation and earlier sends can take a long time. Recheck
+            # inside the per-system guard, even for expire_on_commit=False.
+            db.expire_all()
+            if run.notification_contacts_version is None or run.notification_contacts_version != system.contacts_version:
+                return _finish_changed_delivery(db, run, results)
+            contact = next((row for row in get_enabled_contacts(db, system_id)
+                            if row.id == contact_id and row.email == email), None)
+            if contact is None:
+                return _finish_changed_delivery(db, run, results)
+            if pdf_bytes is None:
+                notification = _new_attempt(db, run, contact, "failed", "PDF 报告生成失败")
+            else:
+                # Reserve before handing off to SMTP. If the server accepts
+                # the email and the final commit fails, a retry must skip it.
+                notification = _new_attempt(db, run, contact, "unknown", "投递结果待核对，请勿重复发送。")
+                db.commit()
+                try:
+                    outcome = send_email(
+                        to_addresses=[email], subject=subject, html_body=html_body, attachments=[attachment],
+                    )
+                except Exception:
+                    notification.status = "failed"
+                    notification.error_message = "SMTP 邮件发送失败"
+                else:
+                    if isinstance(outcome, dict) and outcome.get("status") == "skipped":
+                        reason = outcome.get("reason", "notification_disabled")
+                        # The SMTP adapter explicitly reports that it never sent.
+                        db.delete(notification)
+                        db.commit()
+                        break
+                    notification.status = "sent"
+                    notification.sent_at = datetime.utcnow()
+                    notification.error_message = None
+            db.flush()
+            result = {
+                "id": notification.id, "contact_id": contact_id, "email": email,
+                "status": notification.status, "error_message": notification.error_message,
+            }
+            db.commit()
+            results.append(result)
 
     if reason and not results:
         return {"status": "skipped", "reason": reason, "run_id": run.id}
     return _summary(run, results, reason=reason)
 
 
-def _write_notification(
+def _finish_changed_delivery(db: Session, run: ReviewRun, results: list[dict]) -> dict:
+    """Show the task owner a durable explanation without disclosing addresses."""
+    run_id = run.id
+    attempted = db.scalar(select(ReviewNotification.id).where(
+        ReviewNotification.run_id == run_id, ReviewNotification.status.in_(("sent", "unknown")),
+    ).limit(1))
+    message = ("负责人已变化，剩余邮件未发送。请核对系统负责人。" if attempted is not None
+               else "负责人待核对，本轮未发送邮件。请核对系统负责人。")
+    db.execute(update(ReviewTask).where(
+        ReviewTask.review_run_id == run_id, ReviewTask.contact_notice.is_(None),
+    ).values(contact_notice=message))
+    db.commit()
+    if results:
+        return _summary(run, results, reason="contacts_changed")
+    return {"status": "skipped", "reason": "contacts_changed", "run_id": run_id}
+
+
+def _new_attempt(
     db: Session,
     run: ReviewRun,
     contact: SystemContact,
     status: str,
-    error_message: str | None = None,
-) -> dict:
+    error_message: str,
+) -> ReviewNotification:
     notification = ReviewNotification(
         system_id=run.system_id,
         run_id=run.id,
@@ -161,17 +204,9 @@ def _write_notification(
         email=contact.email,
         status=status,
         error_message=_short_text(error_message, ERROR_MESSAGE_LIMIT),
-        sent_at=datetime.utcnow() if status == "sent" else None,
     )
     db.add(notification)
-    db.flush()
-    return {
-        "id": notification.id,
-        "contact_id": contact.id,
-        "email": contact.email,
-        "status": status,
-        "error_message": notification.error_message,
-    }
+    return notification
 
 
 def _notification_to_dict(notification: ReviewNotification) -> dict:

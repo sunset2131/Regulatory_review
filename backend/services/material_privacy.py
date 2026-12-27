@@ -40,7 +40,8 @@ def redact_material_report(
     """
     if not isinstance(report, dict):
         return {}
-    review_report = {key: value for key, value in report.items() if key != "extracted_information"}
+    # Approval metadata can only be joined from the authenticated decision record.
+    review_report = {key: value for key, value in report.items() if key not in {"extracted_information", "manual_confirmation"}}
     return redact_material_payload(
         review_report,
         redact_sensitive_values=redact_sensitive_values,

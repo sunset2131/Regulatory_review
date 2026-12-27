@@ -1,46 +1,55 @@
 <template>
-  <div class="card flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3.5 py-2.5 sm:px-4 sm:py-3">
-    <div class="flex flex-wrap items-center gap-2.5">
-      <!-- 可选范围多于一个时才出分段按钮；单域系统没有「全部域」可切 -->
+  <Card class="flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2 overflow-visible px-3.5 py-2.5 sm:px-4 sm:py-3">
+    <div class="flex min-w-0 flex-wrap items-center gap-2.5">
       <template v-if="hasChoices">
         <span class="label shrink-0">查看范围</span>
-        <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
-          <button
+        <!-- 历史单轮中再次选择同域，回到该域最新轮次。单选组的取消事件仍指向当前范围。 -->
+        <ToggleGroup
+          type="single"
+          orientation="horizontal"
+          roving-focus
+          loop
+          :spacing="1"
+          size="sm"
+          aria-label="查看范围"
+          :model-value="scope"
+          class="segmented max-w-full flex-wrap gap-0.5 border border-transparent bg-muted p-0.5"
+          @update:model-value="$emit('select', $event ?? scope)"
+        >
+          <ToggleGroupItem
             v-for="option in options"
             :key="option.value"
-            type="button"
-            class="h-7.5 rounded-[8px] px-3 text-xs font-medium transition-[background-color,color]"
-            :class="option.value === scope
-              ? 'bg-blue-600 font-semibold text-white shadow-xs'
-              : 'text-slate-600 hover:bg-slate-100/80'"
-            @click="$emit('select', option.value)"
+            :value="option.value"
+            class="flex-auto px-3 text-muted-foreground"
           >
             {{ option.label }}
-          </button>
-        </div>
+          </ToggleGroupItem>
+        </ToggleGroup>
       </template>
 
-      <!-- 单轮快照看的是历史某一轮，范围选择器此时不生效，用一枚胶囊说明当前看的是哪一轮。 -->
-      <span v-if="!aggregate" class="chip h-6 gap-1 px-2 text-[0.7rem]" :class="toneClass('info')">
-        <History :size="12" />
+      <Badge v-if="!aggregate" variant="info" class="max-w-full whitespace-normal">
+        <History data-icon="inline-start" aria-hidden="true" />
         {{ roundLabel || '历史单轮快照' }}
-      </span>
+      </Badge>
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
-      <span v-if="loading" class="text-xs text-[color:var(--color-muted)]">统计更新中…</span>
-      <button v-if="!aggregate" type="button" class="btn btn-soft h-8 px-2.5 text-xs" @click="$emit('aggregate')">
-        <Layers :size="14" />
+      <span v-if="loading" role="status" class="text-xs text-muted-foreground">统计更新中…</span>
+      <Button v-if="!aggregate" variant="secondary" size="sm" @click="$emit('aggregate')">
+        <Layers data-icon="inline-start" aria-hidden="true" />
         {{ hasChoices ? '回到全部域汇总' : '回到最新一轮汇总' }}
-      </button>
+      </Button>
     </div>
-  </div>
+  </Card>
 </template>
 
 <script setup>
+import { Badge } from '@/components/ui/badge'
+import { Card } from '@/components/ui/card'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Button } from '@/components/ui/button'
 import { computed } from 'vue'
 import { History, Layers } from 'lucide-vue-next'
-import { toneClass } from '../../lib/format'
 
 const props = defineProps({
   scope: { type: String, default: 'all' },

@@ -1,226 +1,272 @@
 <template>
   <AppModal
     :model-value="modelValue"
-    width="lg"
+    width="table"
     title="从负责人列表选择"
-    subtitle="选择常用负责人，快捷导入到当前系统通知列表中。"
-    @update:model-value="$emit('update:modelValue', $event)"
+    subtitle="搜索或翻页后，已勾选的人员会保留。"
+    layer-class="z-[90]" @update:model-value="close"
   >
-    <div class="flex flex-col gap-4">
-      <!-- 搜索与状态 -->
-      <div class="flex items-center gap-3">
-        <div class="relative flex-1">
-          <Search :size="15" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
+    <TableFrame
+      embedded
+      :inert="validating"
+      label="可选负责人"
+      :loading="loading"
+      :error="error"
+      :empty="!contacts.length"
+      table-class="table-fixed"
+      @retry="retry"
+    >
+      <template #toolbar>
+        <InputGroup class="h-auto min-h-9 flex-1 max-sm:min-h-11">
+          <InputGroupInput
+            ref="searchInput"
             v-model="query"
             type="search"
-            placeholder="按姓名、邮箱或联系电话搜索"
-            class="h-9 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/70 pl-9 pr-3 text-xs outline-none transition-colors placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
-            @keydown.enter.prevent="loadContacts"
-          >
-        </div>
-        <button type="button" class="btn h-9 px-3 text-xs" :disabled="loading" @click="loadContacts">
-          <RefreshCw :size="13" :class="loading && 'animate-spin'" />
-          刷新
-        </button>
-      </div>
+            maxlength="100"
+            aria-label="搜索可选负责人"
+            placeholder="姓名、邮箱或电话"
+            data-initial-focus
+            @keydown.enter="!$event.isComposing && $event.keyCode !== 229 && reload()"
+          />
+          <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+        </InputGroup>
+        <Button type="button" variant="outline" aria-label="刷新" :aria-disabled="loading || !!error" @click="!loading && !error && reload()">
+          <RefreshCw data-icon="inline-start" aria-hidden="true" /> <span class="hidden sm:inline">刷新</span>
+        </Button>
+        <Button variant="outline" aria-label="新增负责人" class="max-sm:size-11 max-sm:px-0" @click="creating = true">
+          <UserPlus aria-hidden="true" /><span class="hidden sm:inline">新增负责人</span>
+        </Button>
+      </template>
+      <template #empty>
+        <EmptyState
+          :title="query.trim() ? '没有匹配的负责人' : '暂无可选负责人'"
+          :hint="query.trim() ? '请调整搜索词。' : '可在此新增负责人，或到名单中启用。'"
+        />
+      </template>
 
-      <!-- 加载中 -->
-      <div v-if="loading && !contacts.length" class="space-y-2 py-4">
-        <div v-for="n in 3" :key="n" class="loading-pulse h-12 rounded-[var(--radius-ctl)]" />
-      </div>
+      <thead class="sticky top-0 z-10">
+        <tr>
+          <th scope="col" class="relative h-11 w-12">
+            <Label class="absolute inset-0 flex items-center justify-center" :class="{ 'cursor-pointer': selectable.length }">
+              <Checkbox
+                class="size-5"
+                aria-label="全选本页可选负责人"
+                :model-value="partiallySelected ? 'indeterminate' : allSelected"
+                :disabled="!selectable.length"
+                @update:model-value="togglePage"
+              />
+            </Label>
+          </th>
+          <th scope="col" class="sm:w-1/5">
+            <span class="sm:hidden">负责人</span><span class="hidden sm:inline">姓名</span>
+          </th>
+          <th scope="col" class="hidden sm:table-cell">邮箱</th>
+          <th scope="col" class="hidden w-1/4 sm:table-cell">联系电话</th>
+          <th scope="col" class="hidden w-24 text-right sm:table-cell">状态</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr
+          v-for="row in rows"
+          :key="row.item.id"
+          :class="[!row.reason && 'cursor-pointer', row.checked && 'bg-[color:var(--color-primary-soft)]']"
+          @click="toggleRow(row)"
+        >
+          <td class="relative" @click.stop>
+            <Label class="absolute inset-0 flex items-center justify-center" :class="{ 'cursor-pointer': !row.reason }">
+              <Checkbox
+                class="size-5"
+                :aria-label="'选择' + (row.item.name || '') + ' ' + row.item.email"
+                :model-value="row.checked"
+                :disabled="!!row.reason"
+                @update:model-value="toggleRow(row)"
+              />
+            </Label>
+          </td>
+          <td class="break-all">
+            <span class="flex items-start justify-between gap-1">
+              {{ row.item.name || '—' }}
+              <Badge class="sm:hidden" :variant="row.checked ? 'info' : 'neutral'">{{ row.reason || (row.checked ? '已选' : '可选') }}</Badge>
+            </span>
+            <span class="muted mt-1 block text-xs sm:hidden">{{ row.item.email }}</span>
+            <span v-if="row.item.phone" class="muted mt-1 block text-xs sm:hidden">{{ row.item.phone }}</span>
+          </td>
+          <td class="hidden break-all sm:table-cell">{{ row.item.email }}</td>
+          <td class="hidden break-all sm:table-cell">{{ row.item.phone || '—' }}</td>
+          <td class="hidden text-right sm:table-cell">
+            <Badge :variant="row.checked ? 'info' : 'neutral'">{{ row.reason || (row.checked ? '已选' : '可选') }}</Badge>
+          </td>
+        </tr>
+      </tbody>
 
-      <!-- 空态 -->
-      <div v-else-if="!contacts.length" class="py-8 text-center">
-        <p class="text-sm font-semibold text-slate-700">没有匹配的负责人</p>
-        <p class="mt-1 text-xs text-slate-400">请检查搜索词，或前往主菜单「负责人列表」录入常用联系人。</p>
-      </div>
-
-      <!-- 负责人选择列表 -->
-      <div v-else class="max-h-[380px] overflow-y-auto rounded-[var(--radius-ctl)] border border-slate-200/70">
-        <table class="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr class="sticky top-0 z-10 border-b border-slate-200/80 bg-slate-50/95 font-semibold text-slate-500 backdrop-blur-xs">
-              <th class="w-10 px-3 py-2.5 text-center">
-                <input
-                  type="checkbox"
-                  class="h-4 w-4 rounded accent-blue-600"
-                  :checked="isAllSelectableChecked"
-                  :disabled="selectableContacts.length === 0"
-                  @change="toggleSelectAll"
-                >
-              </th>
-              <th class="px-3 py-2.5">姓名</th>
-              <th class="px-3 py-2.5">邮箱</th>
-              <th class="px-3 py-2.5">联系电话</th>
-              <th class="w-24 px-3 py-2.5 text-right">状态</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100">
-            <tr
-              v-for="item in contacts"
-              :key="item.id"
-              class="transition-colors hover:bg-slate-50/70 cursor-pointer"
-              :class="isAlreadyInForm(item.email) ? 'bg-slate-50/40 text-slate-400' : ''"
-              @click="toggleItem(item)"
-            >
-              <td class="px-3 py-2.5 text-center" @click.stop>
-                <input
-                  type="checkbox"
-                  class="h-4 w-4 rounded accent-blue-600"
-                  :checked="selectedIds.has(item.id)"
-                  :disabled="isAlreadyInForm(item.email)"
-                  @change="toggleItem(item)"
-                >
-              </td>
-              <td class="px-3 py-2.5 font-medium text-slate-800">
-                {{ item.name || '—' }}
-              </td>
-              <td class="px-3 py-2.5 font-mono text-slate-600">
-                {{ item.email }}
-              </td>
-              <td class="px-3 py-2.5 text-slate-500">
-                {{ item.phone || '—' }}
-              </td>
-              <td class="px-3 py-2.5 text-right">
-                <span v-if="isAlreadyInForm(item.email)" class="text-[0.68rem] font-medium text-amber-600 bg-amber-50 border border-amber-200/60 rounded px-1.5 py-0.5">
-                  已在表单
-                </span>
-                <span v-else class="text-[0.68rem] font-medium text-emerald-600 bg-emerald-50 border border-emerald-200/60 rounded px-1.5 py-0.5">
-                  可选
-                </span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <template #pagination>
+        <AppPagination
+          label="可选负责人分页"
+          unit="人"
+          :page="page"
+          :page-size="pageSize"
+          :total="total"
+          :loading="loading"
+          @update:page="goToPage"
+          @update:page-size="changePageSize"
+        />
+      </template>
+    </TableFrame>
+    <div v-if="validationError || invalid.size || notice" ref="feedback" tabindex="-1" class="mt-3">
+      <Alert v-if="validationError || invalid.size" variant="destructive">
+        {{ validationError || '已选人员资料有变动，请移除失效选择并重新核对。' }}
+      </Alert>
+      <Alert v-else variant="info" role="status">{{ notice }}</Alert>
     </div>
+    <ul v-if="showChosen && chosen.length && !error" ref="chosenList" class="divide-hair mt-3 max-h-36 shrink-0 overflow-y-auto text-sm" aria-label="已选负责人">
+      <li v-for="(item, index) in chosen" :key="item.id" class="flex items-center justify-between gap-3">
+        <span class="break-all"><Badge v-if="invalid.has(item.id)" variant="destructive">已失效</Badge> {{ item.name }} {{ item.email }}</span>
+        <Button type="button" variant="ghost" :disabled="validating" :aria-label="'移除' + (item.name || item.email)" @click="removeChosen(item.id, index)">移除</Button>
+      </li>
+    </ul>
 
     <template #footer>
-      <div class="flex flex-1 items-center justify-between text-xs text-slate-500">
-        <span>已勾选 <strong class="text-blue-600 font-semibold">{{ selectedCount }}</strong> 位联系人</span>
-        <div class="flex gap-2">
-          <button type="button" class="btn" @click="$emit('update:modelValue', false)">取消</button>
-          <button
-            type="button"
-            class="btn btn-primary"
-            :disabled="selectedCount === 0"
-            @click="confirmSelection"
-          >
-            导入选中的负责人 ({{ selectedCount }})
-          </button>
-        </div>
+      <Button
+        type="button"
+        variant="ghost" class="mr-auto"
+        :disabled="!chosen.length || !!error || validating"
+        :aria-expanded="showChosen && !!chosen.length && !error"
+        @click="toggleChosen"
+      >
+        <span aria-live="polite">已勾选 {{ chosen.length }} 位负责人</span>
+        <span v-if="chosen.length" class="text-[color:var(--color-info)]">{{ showChosen ? '收起' : '查看' }}</span>
+      </Button>
+      <div class="flex flex-wrap justify-end gap-2">
+        <Button type="button" variant="outline" :disabled="validating" @click="close">取消</Button>
+        <Button type="button" :disabled="!chosen.length || loading || !!error || validating || !!invalid.size" @click="confirmSelection">
+          {{ validating ? '正在核对…' : '导入选中的负责人 (' + chosen.length + ')' }}
+        </Button>
       </div>
     </template>
   </AppModal>
+  <ContactFormModal v-model="creating" inline @saved="created" />
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
-import { RefreshCw, Search } from 'lucide-vue-next'
+import { Alert } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Label } from '@/components/ui/label'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { RefreshCw, Search, UserPlus } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
-import { fetchAddressBookContacts } from '../../api'
+import AppPagination from '../ui/AppPagination.vue'
+import EmptyState from '../ui/EmptyState.vue'
+import TableFrame from '../ui/TableFrame.vue'
+import ContactFormModal from './ContactFormModal.vue'
+import { fetchAddressBookContacts, validateAddressBookContacts } from '../../api'
+import { checkValidatedContacts, invalidOwnerIds, ownerFromContact, ownerReferences } from '../../lib/contactSelection'
+import { readErrorInfo } from '../../lib/format'
+import { useAddressBookPage, useContactSelection } from '../../composables/useAddressBook'
+import { useBeforeUnloadGuard } from '../../composables/useWorkspaceNavigation'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
+  existingIds: { type: Array, default: () => [] },
   existingEmails: { type: Array, default: () => [] },
 })
 
 const emit = defineEmits(['update:modelValue', 'select'])
 
-const query = ref('')
-const loading = ref(false)
-const contacts = ref([])
-const selectedIds = ref(new Set())
+const isOpen = () => props.modelValue
+const { query, contacts, total, page, pageSize, loading, error, reload, goToPage, changePageSize } =
+  useAddressBookPage(fetchAddressBookContacts, { enabled: true, isOpen })
+const {
+  rows, selectable, allSelected, partiallySelected, chosen, invalid, markInvalid, addCreated,
+  toggleRow, togglePage, removeContact, clearSelection,
+} = useContactSelection(contacts, () => props.existingEmails, () => props.existingIds)
+const creating = ref(false)
+const validating = ref(false)
+const validationError = ref('')
+const notice = ref('')
+const feedback = ref(null)
+let request
+onBeforeUnmount(() => request?.abort())
+const showChosen = ref(false)
+const searchInput = ref(null)
+const chosenList = ref(null)
+useBeforeUnloadGuard(() => props.modelValue && chosen.value.length > 0)
 
-const normalizedExisting = computed(() =>
-  new Set(props.existingEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)),
-)
+watch(isOpen, (open) => {
+  if (open) return
+  request?.abort()
+  validationError.value = notice.value = ''
+  creating.value = validating.value = false
+  clearSelection()
+  showChosen.value = false
+}, { flush: 'sync' })
 
-const selectableContacts = computed(() =>
-  contacts.value.filter((item) => !isAlreadyInForm(item.email)),
-)
-
-const isAllSelectableChecked = computed(() =>
-  selectableContacts.value.length > 0 &&
-  selectableContacts.value.every((item) => selectedIds.value.has(item.id)),
-)
-
-const selectedCount = computed(() => selectedIds.value.size)
-
-watch(
-  () => props.modelValue,
-  (open) => {
-    if (open) {
-      selectedIds.value = new Set()
-      query.value = ''
-      loadContacts()
-    }
-  },
-)
-
-// 延时搜索防抖
-let searchTimer = null
-watch(query, () => {
-  clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    loadContacts()
-  }, 250)
-})
-
-function isAlreadyInForm(email) {
-  return normalizedExisting.value.has(String(email || '').trim().toLowerCase())
+function retry() {
+  searchInput.value?.focus()
+  reload()
 }
 
-async function loadContacts() {
-  loading.value = true
+async function toggleChosen() {
+  showChosen.value = !showChosen.value
+  if (showChosen.value) {
+    await nextTick()
+    chosenList.value?.querySelector('button')?.focus()
+  }
+}
+
+async function removeChosen(id, index) {
+  removeContact(id)
+  if (!invalid.value.size) validationError.value = ''
+  notice.value = ''
+  if (!chosen.value.length) showChosen.value = false
+  await nextTick()
+  const buttons = chosenList.value?.querySelectorAll('button')
+  const target = buttons?.length ? buttons[Math.min(index, buttons.length - 1)] : searchInput.value
+  target?.focus()
+}
+
+function close() {
+  if (!validating.value && !creating.value) emit('update:modelValue', false)
+}
+
+async function created(item) {
+  if (!isOpen()) return
+  const added = addCreated(item)
+  notice.value = added ? '已新增并勾选。' : '已创建记录，请核对名单后选择。'
+  showChosen.value = true
+  reload()
+  await nextTick()
+  await nextTick()
+  const target = added ? chosenList.value?.querySelector('li:last-child button') : feedback.value
+  target?.focus()
+}
+
+async function confirmSelection() {
+  if (!chosen.value.length || loading.value || error.value || validating.value || invalid.value.size) return
+  validating.value = true
+  validationError.value = notice.value = ''
+  request = new AbortController()
+  const { signal } = request
   try {
-    const res = await fetchAddressBookContacts({
-      enabled: true,
-      q: query.value.trim() || undefined,
-      limit: 100,
-    })
-    contacts.value = res.items || []
-  } catch (error) {
-    console.error('加载负责人列表失败', error)
-    contacts.value = []
+    const refs = ownerReferences(chosen.value.map(item => ownerFromContact(item)))
+    const data = await validateAddressBookContacts(refs, signal)
+    if (signal.aborted || !isOpen()) return
+    emit('select', checkValidatedContacts(refs, data).map(item => ownerFromContact(item)))
+    emit('update:modelValue', false)
+  } catch (cause) {
+    if (signal.aborted) return
+    const { code, message } = readErrorInfo(cause, '负责人核对失败，请重试。')
+    if (code === 'CONTACT_SELECTION_STALE') {
+      markInvalid(invalidOwnerIds(cause))
+      showChosen.value = true
+    }
+    validationError.value = message
+    await nextTick()
+    feedback.value?.focus()
   } finally {
-    loading.value = false
+    if (!signal.aborted) validating.value = false
   }
-}
-
-function toggleItem(item) {
-  if (isAlreadyInForm(item.email)) return
-  const next = new Set(selectedIds.value)
-  if (next.has(item.id)) {
-    next.delete(item.id)
-  } else {
-    next.add(item.id)
-  }
-  selectedIds.value = next
-}
-
-function toggleSelectAll() {
-  if (isAllSelectableChecked.value) {
-    selectedIds.value = new Set()
-  } else {
-    const next = new Set(selectedIds.value)
-    selectableContacts.value.forEach((item) => next.add(item.id))
-    selectedIds.value = next
-  }
-}
-
-function confirmSelection() {
-  const chosen = contacts.value
-    .filter((item) => selectedIds.value.has(item.id))
-    .map((item) => ({
-      name: item.name || '',
-      email: item.email || '',
-      phone: item.phone || '',
-      enabled: item.enabled !== false,
-    }))
-
-  emit('select', chosen)
-  emit('update:modelValue', false)
 }
 </script>

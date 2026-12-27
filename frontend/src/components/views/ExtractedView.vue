@@ -1,79 +1,168 @@
 <template>
-  <div class="flex flex-col gap-4">
-    <!-- 顶部工作簿状态与 AI 概述卡片 -->
-    <div v-if="loading && !extractions" class="space-y-3">
-      <div class="loading-pulse h-28 rounded-xl bg-white" />
-      <div class="loading-pulse h-64 rounded-xl bg-white" />
+  <div class="flex min-w-0 flex-col gap-4">
+    <!-- 普通表格与放大视图共用筛选、状态和固定容量分页。 -->
+    <DefineSearch v-slot="{ label }">
+      <InputGroup class="w-full sm:w-60">
+        <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+        <InputGroupInput v-model="searchQuery" type="search" :aria-label="label" placeholder="搜索当前表格内容..." />
+      </InputGroup>
+    </DefineSearch>
+
+    <DefineGridState>
+      <div v-if="rowLoading" role="status" class="flex flex-col items-center gap-2 p-3 text-sm text-muted-foreground">
+        <Skeleton class="h-3 w-40" />
+        正在读取工作表数据…
+      </div>
+      <Alert v-else-if="rowError" variant="destructive" class="mx-auto w-fit max-w-full text-left">
+        <AlertCircle />
+        <AlertDescription class="flex flex-wrap items-center gap-2">
+          {{ rowError }}
+          <Button type="button" variant="outline" size="sm" @click="retryRows">重试</Button>
+        </AlertDescription>
+      </Alert>
+      <Empty v-else class="gap-2 p-3 text-foreground">
+        <EmptyHeader>
+          <EmptyTitle>{{ emptyRowTitle }}</EmptyTitle>
+          <EmptyDescription>{{ emptyRowHint }}</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    </DefineGridState>
+
+    <DefinePager v-slot="{ label }">
+      <AppPagination
+        :label="label"
+        :page="page + 1"
+        :page-size="PAGE_SIZE"
+        :fixed-size="true"
+        :total="totalRows"
+        :loading="rowLoading"
+        class="border-t border-border px-4 py-2"
+        @update:page="page = $event - 1"
+      />
+    </DefinePager>
+
+    <DefineGrid v-slot="{ expanded }">
+      <vxe-table
+        :key="expanded ? 'expanded-' + gridKey : gridKey"
+        class="extract-grid"
+        :data="gridRows"
+        height="100%"
+        border
+        stripe
+        :size="expanded ? 'small' : gridSize"
+        show-overflow="title"
+        show-header-overflow="title"
+        :row-config="{ isHover: true, keyField: 'display_index' }"
+        :column-config="{ resizable: true }"
+        :keyboard-config="{ isArrow: true, isEnter: false }"
+      >
+        <vxe-column field="display_index" title="序号" width="60" fixed="left" align="center" :resizable="false" />
+
+        <vxe-column
+          v-for="{ header, cIdx } in dataColumns"
+          :key="cIdx + '-' + header"
+          :field="`c${cIdx}`"
+          :min-width="gridColumnWidth(header, cIdx)"
+          :class-name="cellClass(header, cIdx)"
+          :header-class-name="isKeyColumn(header, cIdx) ? 'extract-key-header' : ''"
+        >
+          <template #header>
+            <div class="whitespace-normal text-left leading-snug font-semibold text-slate-800">
+              {{ splitHeader(header).title }}
+            </div>
+            <div
+              v-if="splitHeader(header).sub"
+              class="mt-0.5 max-w-[180px] text-left text-xs font-normal leading-tight text-muted-foreground"
+            >
+              {{ splitHeader(header).sub }}
+            </div>
+          </template>
+          <template #default="{ row }">
+            <span v-if="row[`f${cIdx}`]" class="inline-block max-w-full truncate rounded bg-amber-50 px-2 py-0.5 align-bottom font-mono text-xs text-amber-700 border border-amber-200">
+              {{ row[`c${cIdx}`] }}
+            </span>
+            <span v-else-if="row[`e${cIdx}`]" class="select-none text-muted-foreground">—</span>
+            <span
+              v-else-if="isAddressColumn(header)"
+              class="inline-block max-w-full truncate rounded bg-slate-100/90 px-2 py-0.5 align-bottom font-mono text-xs font-medium text-slate-800 border border-slate-200/70"
+            >
+              {{ row[`c${cIdx}`] }}
+            </span>
+            <span v-else class="block truncate">{{ row[`c${cIdx}`] }}</span>
+          </template>
+        </vxe-column>
+
+        <!-- 无记录、无匹配或读取失败；加载中也走这里，避免 vxe 的 loading 覆盖层压住表头 -->
+        <template #empty>
+          <GridState />
+        </template>
+      </vxe-table>
+    </DefineGrid>
+
+    <div v-if="loading && !extractions" class="space-y-3" role="status" aria-label="正在读取材料提取信息">
+      <Skeleton class="h-28" />
+      <Skeleton class="h-64" />
     </div>
 
-    <div v-else-if="error" class="card border border-rose-200 bg-rose-50/80 p-5 text-sm text-rose-700">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-2">
-          <AlertCircle :size="18" />
-          <span>{{ error }}</span>
-        </div>
-        <button type="button" class="btn h-7.5 px-3 text-xs bg-white text-rose-700 border border-rose-200" @click="loadData">
-          重试
-        </button>
-      </div>
-    </div>
+    <Alert v-else-if="error" variant="destructive">
+      <AlertCircle />
+      <AlertDescription class="flex flex-wrap items-center justify-between gap-3">
+        {{ error }}
+        <Button type="button" variant="outline" size="sm" @click="loadData">重试</Button>
+      </AlertDescription>
+    </Alert>
 
-    <!-- 无数据状态 -->
-    <div v-else-if="!hasAnyWorkbookData" class="rounded-[var(--radius-card)] border border-dashed border-slate-200/90 bg-white/50 p-12 text-center">
-      <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
-        <FileSpreadsheet :size="24" />
-      </div>
-      <p class="mt-3 text-sm font-semibold text-slate-700">暂无标准清单提取数据</p>
-      <p class="mx-auto mt-1 max-w-md text-xs text-slate-400">
-        本功能自动提取 B/M/S 应用系统模板中的《接口清单》《系统资产表》（均可另含可选的《容器K8S资产表》），以及 S 域 OS 纳管模板中的《交维设备清单》《主机账号清单》。当前查看范围下尚未检测到匹配的标准 Excel 文件。
-      </p>
-      <button type="button" class="btn btn-soft mt-4 h-8 px-3 text-xs" @click="ledgerOpen = true">
-        <History :size="13" />
+    <Empty v-else-if="!hasAnyWorkbookData" class="border border-border bg-card px-4">
+      <EmptyHeader>
+        <EmptyMedia variant="icon"><FileSpreadsheet /></EmptyMedia>
+        <EmptyTitle>暂无标准清单提取数据</EmptyTitle>
+        <EmptyDescription>
+          本功能自动提取 B/M/S 应用系统模板中的《接口清单》《系统资产表》（均可另含可选的《容器K8S资产表》），以及 S 域 OS 纳管模板中的《交维设备清单》《主机账号清单》。当前查看范围下尚未检测到匹配的标准 Excel 文件。
+        </EmptyDescription>
+      </EmptyHeader>
+      <Button type="button" variant="outline" size="sm" @click="ledgerOpen = true">
+        <History data-icon="inline-start" />
         修改历史
-      </button>
-    </div>
+      </Button>
+    </Empty>
 
     <template v-else>
+      <Alert v-if="summaryError" variant="destructive">
+        <AlertCircle />
+        <AlertDescription class="flex flex-wrap items-center justify-between gap-2">
+          {{ summaryError }}
+          <Button
+            type="button" variant="outline" size="sm"
+            :disabled="pollingSummary || retryingRunId !== null"
+            @click="summaryStale ? loadData(true, sheetKey(currentSheet)) : pollSummary()"
+          >{{ summaryStale ? '更新台账' : '重试读取概述' }}</Button>
+        </AlertDescription>
+      </Alert>
       <!-- AI 资产系统概述卡片（如果存在系统概述或生成中） -->
       <AppCard v-if="assetSummary" body-class="p-4 sm:p-5">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-          <div class="flex items-center gap-2.5">
-            <div class="flex h-7.5 w-7.5 items-center justify-center rounded-lg bg-blue-50 text-blue-600 border border-blue-200/50">
-              <Sparkles :size="15" />
-            </div>
-            <div>
-              <div class="flex items-center gap-2">
-                <h3 class="text-sm sm:text-base font-semibold text-slate-800">系统概述</h3>
-                <span
-                  class="rounded-full px-2 py-0.5 text-xs font-medium border"
-                  :class="summaryStatusBadgeClass(assetSummary.status)"
-                >
-                  {{ summaryStatusText(assetSummary.status, assetSummary.text) }}
-                </span>
-                <span v-if="isMerged" class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500">
-                  各域概述合并
-                </span>
-                <span v-else-if="assetSummaryRoundText" class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500">
-                  {{ assetSummaryRoundText }}
-                </span>
-                <span v-if="assetSummary.input_truncated" class="rounded bg-amber-50 px-2 py-0.5 text-xs text-amber-600 border border-amber-200/60" title="清单内容较长，已按上限截断输入">
-                  输入已截断
-                </span>
-              </div>
-            </div>
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <Sparkles :size="16" class="text-primary" aria-hidden="true" />
+            <h3 class="text-base font-semibold">系统概述</h3>
+            <Badge :variant="summaryStatusVariant(assetSummary.status)">
+              {{ summaryStatusText(assetSummary.status, assetSummary.text) }}
+            </Badge>
+            <Badge v-if="isMerged" variant="secondary">各域概述合并</Badge>
+            <Badge v-else-if="assetSummaryRoundText" variant="secondary">{{ assetSummaryRoundText }}</Badge>
+            <Badge v-if="assetSummary.input_truncated" variant="warn" title="清单内容较长，已按上限截断输入">输入已截断</Badge>
           </div>
 
           <!-- 合并模式下重试必须逐来源轮次发起，撤掉这里的整体重试入口 -->
           <div v-if="!isMerged && assetSummary.status === 'failed'" class="flex items-center gap-2">
-            <button
+            <Button
               type="button"
-              class="btn h-7.5 px-3 text-xs text-rose-700 border border-rose-200 bg-rose-50/80 hover:bg-rose-100"
-              :disabled="retryingRunId !== null"
+              variant="destructive" size="sm"
+              :disabled="retryingRunId !== null || pollingSummary"
               @click="handleRetrySummary()"
             >
-              <RotateCw :size="12" :class="retryingRunId !== null && 'animate-spin'" />
+              <RotateCw data-icon="inline-start" :class="retryingRunId !== null && ''" />
               {{ retryingRunId !== null ? '排队中…' : '重试生成概述' }}
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -86,39 +175,37 @@
           >
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2">
-                <span class="rounded bg-white px-2 py-0.5 text-xs font-semibold text-slate-700 border border-slate-200/70">
-                  {{ reviewDomainLabel(section.reviewDomain) }}
-                </span>
-                <span class="rounded-full px-2 py-0.5 text-xs font-medium border" :class="summaryStatusBadgeClass(section.status)">
-                  {{ summaryStatusText(section.status, section.text) }}
-                </span>
-                <span v-if="section.runText" class="text-xs text-slate-400">{{ section.runText }}</span>
+                  <Badge variant="outline">{{ reviewDomainLabel(section.reviewDomain) }}</Badge>
+                  <Badge :variant="summaryStatusVariant(section.status)">
+                    {{ summaryStatusText(section.status, section.text) }}
+                  </Badge>
+                <span v-if="section.runText" class="text-xs text-muted-foreground">{{ section.runText }}</span>
               </div>
-              <button
+              <Button
                 v-if="section.canRetry"
                 type="button"
-                class="btn h-7 px-2.5 text-xs text-rose-700 border border-rose-200 bg-rose-50/80 hover:bg-rose-100"
-                :disabled="retryingRunId !== null"
+                variant="destructive" size="sm"
+                :disabled="retryingRunId !== null || pollingSummary"
                 @click="handleRetrySummary(section.retryRunId)"
               >
-                <RotateCw :size="12" :class="retryingRunId === section.retryRunId && 'animate-spin'" />
+                <RotateCw data-icon="inline-start" :class="retryingRunId === section.retryRunId && ''" />
                 {{ retryingRunId === section.retryRunId ? '排队中…' : '重试生成概述' }}
-              </button>
+              </Button>
             </div>
             <p v-if="section.text" class="mt-2 text-sm leading-6 text-slate-700 whitespace-pre-wrap">
               {{ section.text }}
             </p>
-            <div v-else-if="section.status === 'pending' || section.status === 'generating'" class="mt-2 flex items-center gap-2 py-1 text-xs text-slate-400">
-              <RotateCw :size="13" class="animate-spin text-blue-500" />
+            <div v-else-if="section.status === 'pending' || section.status === 'generating'" class="mt-2 flex items-center gap-2 py-1 text-xs text-muted-foreground">
+              <RotateCw :size="13" class="text-blue-500" />
               <span>该域概述正在生成，稍后自动刷新…</span>
             </div>
             <p v-else-if="section.status === 'failed'" class="mt-2 text-xs text-rose-600">
               {{ section.error || '该域系统概述生成失败' }}{{ section.canRetry ? '，可单独重试该来源轮次。' : '。' }}
             </p>
-            <p v-else-if="section.status === 'unavailable'" class="mt-2 text-xs text-slate-400">
+            <p v-else-if="section.status === 'unavailable'" class="mt-2 text-xs text-muted-foreground">
               该域概述暂未生成，历史轮次会由后台按批次补充，稍后刷新即可查看。
             </p>
-            <p v-else class="mt-2 text-xs text-slate-400">该域暂无概述内容。</p>
+            <p v-else class="mt-2 text-xs text-muted-foreground">该域暂无概述内容。</p>
           </div>
         </div>
 
@@ -127,32 +214,31 @@
           <p v-if="assetSummary.text" class="text-sm leading-6 text-slate-700 whitespace-pre-wrap">
             {{ assetSummary.text }}
           </p>
-          <div v-else-if="assetSummary.status === 'pending' || assetSummary.status === 'generating'" class="flex items-center gap-2 py-2 text-xs text-slate-400">
-            <RotateCw :size="13" class="animate-spin text-blue-500" />
+          <div v-else-if="assetSummary.status === 'pending' || assetSummary.status === 'generating'" class="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+            <RotateCw :size="13" class="text-blue-500" />
             <span>AI 正在分析清单并生成系统概述，稍后自动刷新…</span>
           </div>
           <p v-else-if="assetSummary.status === 'failed'" class="text-xs text-rose-600">
             {{ assetSummary.error?.message || '系统概述生成失败，请稍后点击重试。' }}
           </p>
-          <p v-else-if="assetSummary.status === 'unavailable'" class="text-xs text-slate-400">
+          <p v-else-if="assetSummary.status === 'unavailable'" class="text-xs text-muted-foreground">
             概述暂未生成，历史轮次会由后台按批次补充，稍后刷新即可查看。
           </p>
-          <p v-else class="text-xs text-slate-400">暂无概述内容。</p>
+          <p v-else class="text-xs text-muted-foreground">暂无概述内容。</p>
         </div>
       </AppCard>
 
       <!-- 工作簿与 Sheet 数据台账主体 -->
-      <AppCard body-class="p-0">
+      <AppCard :class="{ 'min-h-[calc(100dvh-7rem)]': displaySheets.length }" body-class="flex flex-auto flex-col p-0">
         <template #header>
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2.5">
               <h2 class="text-base font-bold text-slate-800">材料提取信息台账</h2>
-              <span class="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-600 border border-blue-200/60">
-                共 {{ displaySheets.length }} 个工作表
-              </span>
-              <button
+              <Badge variant="secondary">共 {{ displaySheets.length }} 个工作表</Badge>
+              <Button
                 type="button"
-                class="inline-flex h-5 w-5 shrink-0 cursor-help items-center justify-center rounded-full bg-slate-100 text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-600"
+                variant="ghost"
+                size="icon-sm"
                 aria-label="查看数据来源"
                 @mouseenter="showSourceTip"
                 @mouseleave="hideSourceTip"
@@ -160,78 +246,51 @@
                 @blur="hideSourceTip"
               >
                 <AlertCircle :size="14" />
-              </button>
-              <span
-                v-if="isMerged"
-                class="max-w-[28rem] truncate rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 border border-slate-200/60"
-                :title="mergedSourceText"
-              >
+              </Button>
+              <span v-if="isMerged" class="max-w-full truncate text-xs text-muted-foreground" :title="mergedSourceText">
                 合并来源：{{ mergedSourceText }}
               </span>
-              <span v-else-if="currentRunNo" class="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 border border-slate-200/60">
-                第 {{ currentRunNo }} 轮
-              </span>
+              <Badge v-else-if="currentRunNo" variant="outline">第 {{ currentRunNo }} 轮</Badge>
             </div>
           </div>
         </template>
 
         <template #actions>
-          <div class="flex flex-wrap items-center gap-2.5">
+          <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <!-- 正式台账修改历史：只读抽屉，与当前审核轮次的材料差异无关 -->
-            <button type="button" class="btn h-8 px-3 text-xs text-slate-700" @click="ledgerOpen = true">
-              <History :size="13" />
+            <Button type="button" variant="outline" size="sm" @click="ledgerOpen = true">
+              <History data-icon="inline-start" />
               修改历史
-            </button>
+            </Button>
 
             <!-- 提取快照 Excel 走后端接口：包含当前范围全部工作簿/Sheet 与原始值。
                  不使用 vxe 客户端导出：它只能导当前页数据，还需额外 xlsx 插件。 -->
-            <button
+            <Button
               type="button"
-              class="btn h-8 px-3 text-xs text-slate-700"
+              variant="outline" size="sm"
               title="导出当前范围的全部工作簿与工作表，不受当前分页、搜索和列宽影响"
               :disabled="downloadingXlsx || !hasAnyWorkbookData"
               @click="downloadXlsx"
             >
-              <Download :size="13" :class="downloadingXlsx && 'animate-pulse'" />
+              <Download data-icon="inline-start" aria-hidden="true" />
               {{ downloadingXlsx ? '导出中…' : '下载提取表' }}
-            </button>
+            </Button>
 
-            <button
+            <Button
               v-if="sources.length"
               type="button"
-              class="btn h-8 px-3 text-xs text-slate-700"
+              variant="outline" size="sm"
               :aria-expanded="sourcesOpen"
               @click="sourcesOpen = !sourcesOpen"
             >
-              <FileSpreadsheet :size="13" />
+              <FileSpreadsheet data-icon="inline-start" />
               下载源工作簿
-              <ChevronDown :size="14" :class="sourcesOpen && 'rotate-180'" />
-            </button>
+              <ChevronDown data-icon="inline-end" :class="sourcesOpen && 'rotate-180'" />
+            </Button>
 
             <!-- 工作簿分类过滤 -->
-            <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
-              <button
-                v-for="cat in categoryOptions"
-                :key="cat.value"
-                type="button"
-                class="h-8 px-3 text-xs sm:text-[0.8125rem] font-medium transition-colors rounded-[8px]"
-                :class="selectedCategory === cat.value ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
-                @click="selectedCategory = cat.value"
-              >
-                {{ cat.label }}
-              </button>
-            </div>
-
-            <!-- 搜索框 -->
-            <div v-if="!isTopologySheet" class="relative w-52 sm:w-64">
-              <Search :size="15" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                v-model="searchQuery"
-                type="search"
-                placeholder="搜索当前表格内容..."
-                class="h-8.5 w-full rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white pl-9 pr-2.5 text-xs sm:text-[0.8125rem] outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
-              >
-            </div>
+            <SegmentedControl v-model="selectedCategory" label="工作簿分类" :options="categoryOptions" />
+            <SheetSearch v-if="!isTopologySheet" label="搜索工作表" />
           </div>
         </template>
 
@@ -244,239 +303,128 @@
             <li v-for="source in sources" :key="source.key" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
               <div class="min-w-0 flex-1 space-y-1 text-xs">
                 <p class="font-semibold text-[color:var(--color-ink)]">
-                  {{ WORKBOOK_LABELS[source.kind] }} · {{ sourceRoundText(source) }}
+                  {{ WORKBOOK_LABELS[source.kind] }} · 查看 {{ sourceRoundText(source) }}
                 </p>
                 <p class="break-all text-[color:var(--color-ink-soft)]">
-                  <span v-if="source.inherited" class="mr-1 font-medium">沿用{{ roundText(source.sourceRunId) || '历史材料' }}</span>
+                  <span v-if="source.inherited" class="mr-1 font-medium">沿用{{ roundText(source.sourceRunId, source.domain) || '历史材料' }}</span>
+                  <span v-else-if="source.sourceRunId !== source.runId" class="mr-1 text-muted-foreground">来源轮次未记录</span>
                   {{ source.filename }}
                 </p>
               </div>
-              <button
+              <Button
                 type="button"
-                class="btn btn-soft h-9 px-3 text-xs"
+                variant="secondary"
                 :disabled="Boolean(downloadingSource)"
                 :aria-label="`下载 ${sourceRoundText(source)} ${source.filename}`"
                 @click="downloadSource(source)"
               >
-                <Download :size="13" />
+                <Download data-icon="inline-start" />
                 {{ downloadingSource === source.key ? '下载中…' : '下载' }}
-              </button>
+              </Button>
             </li>
           </ul>
-          <p v-if="sourceError" role="alert" class="text-xs text-rose-700">{{ sourceError }}</p>
+          <Alert v-if="sourceError" variant="destructive"><AlertDescription>{{ sourceError }}</AlertDescription></Alert>
         </section>
 
         <!-- 下载失败提示：错误正文是 JSON blob，需单独解析 -->
-        <p v-if="downloadError" class="border-t border-slate-100 bg-rose-50/80 px-5 py-2 text-xs text-rose-700">
-          {{ downloadError }}
-        </p>
+        <Alert v-if="downloadError" variant="destructive"><AlertDescription>{{ downloadError }}</AlertDescription></Alert>
 
         <!-- Sheet 页签选择栏：工作表较多时换行铺开，不横向滚动，避免页签被挤出屏幕 -->
-        <div class="flex flex-wrap items-center gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
-          <button
-            v-for="(item, idx) in displaySheets"
-            :key="item.sourceType + '-' + item.name"
-            type="button"
-            class="flex min-w-0 max-w-full items-center gap-1.5 rounded-[var(--radius-ctl)] px-3 py-1.5 text-xs sm:text-[0.8125rem] font-medium transition-[background-color,color]"
-            :class="activeIdx === idx
-              ? 'bg-blue-600 text-white font-semibold shadow-xs'
-              : 'bg-white/90 text-slate-600 shadow-[inset_0_0_0_1px_rgba(226,232,240,0.85)] hover:bg-white hover:text-slate-900'"
-            @click="activeIdx = idx"
-          >
-            <FileSpreadsheet :size="14" class="shrink-0" :class="activeIdx === idx ? 'text-white' : 'text-blue-500'" />
-            <span class="truncate text-xs sm:text-[0.8125rem] font-medium" :title="item.name">{{ item.name }}</span>
-            <span
-              class="shrink-0 rounded-full px-1.5 py-0.5 text-[0.68rem] leading-none"
-              :class="activeIdx === idx ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'"
+        <Empty v-if="!displaySheets.length">
+          <EmptyHeader><EmptyTitle>当前分类下无可用工作表</EmptyTitle></EmptyHeader>
+        </Empty>
+        <Tabs v-else v-model="activeIdx" activation-mode="manual" class="min-w-0 flex-auto gap-0">
+          <TabsList aria-label="提取工作表" class="m-3 h-auto! max-w-[calc(100%-1.5rem)] flex-wrap justify-start gap-1">
+            <TabsTrigger
+              v-for="(item, idx) in displaySheets"
+              :key="item.sourceType + '-' + item.name"
+              :value="idx"
+              class="h-9 min-w-0 max-w-full flex-none"
             >
-              {{ item.isTopology ? `${item.images.length} 张` : item.row_count }}
-            </span>
-            <span
-              v-if="item.isChanged"
-              class="h-1.5 w-1.5 shrink-0 rounded-full"
-              :class="activeIdx === idx ? 'bg-amber-300' : 'bg-amber-500'"
-              title="本轮相较历史有变更"
-            />
-          </button>
-
-          <span v-if="displaySheets.length === 0" class="py-1.5 text-xs sm:text-sm text-slate-400">
-            当前分类下无可用工作表
-          </span>
-        </div>
-
-        <!-- 当前选中 Sheet 基础信息栏 -->
-        <div
-          v-if="currentSheet"
-          class="flex flex-wrap items-center justify-between gap-3 border-t border-b border-slate-100 bg-white px-5 py-3 text-xs sm:text-[0.8125rem] text-slate-500"
-        >
-          <div class="flex flex-wrap items-center gap-2.5">
-            <span class="text-sm sm:text-[0.9375rem] font-bold text-slate-800">{{ currentSheet.name }}</span>
-            <span class="rounded bg-blue-50/80 px-2 py-0.5 text-xs font-medium text-blue-700 border border-blue-200/60">
-              {{ currentSheet.sourceTitle }}
-            </span>
-            <span v-if="isTopologySheet">共 <strong class="font-semibold text-slate-700">{{ topologyImages.length }}</strong> 张图片</span>
-            <span v-else>共 <strong class="font-semibold text-slate-700">{{ currentSheet.row_count }}</strong> 条记录 · <strong class="font-semibold text-slate-700">{{ currentSheet.headers.length }}</strong> 个字段列</span>
-            <span v-if="currentSheet.headers_projected" class="text-xs text-slate-500">旧数据格式已兼容</span>
-            <span
-              v-if="currentSheet.sourceType === 'accounts'"
-              class="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-500 border border-slate-200/60"
-              title="密码、口令、登录密码列在服务端提取前已剔除，不进入提取快照"
+              <FileSpreadsheet aria-hidden="true" />
+              <span class="truncate" :title="item.name">{{ item.name }}</span>
+              <span class="text-xs tabular-nums">{{ item.isTopology ? `${item.images.length} 张` : displayCount(item) }}</span>
+              <Badge v-if="item.isChanged" variant="warn" title="本轮相较历史有变更">有变更</Badge>
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent :value="activeIdx" class="flex min-w-0 flex-auto flex-col">
+            <!-- 当前选中 Sheet 基础信息栏 -->
+            <div
+              v-if="currentSheet"
+              class="flex flex-wrap items-center justify-between gap-3 border-t border-b border-slate-100 bg-white px-5 py-3 text-xs sm:text-[0.8125rem] text-slate-500"
             >
-              密码列已屏蔽
-            </span>
-            <span v-if="currentSheet.sourceRoundText" class="text-slate-400">
-              {{ currentSheet.sourceRoundText }}
-            </span>
-          </div>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <span class="max-w-full break-all text-sm font-semibold text-foreground sm:text-[0.9375rem]">{{ currentSheet.name }}</span>
+                <Badge variant="info">{{ currentSheet.sourceTitle }}</Badge>
+                <span v-if="isTopologySheet">共 <strong class="font-semibold text-slate-700">{{ topologyImages.length }}</strong> 张图片</span>
+                <span v-else>共 <strong class="font-semibold text-slate-700">{{ displayCount(currentSheet) }}</strong> 条记录 · <strong class="font-semibold text-slate-700">{{ dataColumns.length }}</strong> 个字段列</span>
+                <span v-if="currentSheet.headers_projected" class="text-xs text-slate-500">旧数据格式已兼容</span>
+                <Badge
+                  v-if="currentSheet.sourceType === 'accounts'"
+                  variant="neutral"
+                  title="密码、口令、登录密码列在服务端提取前已剔除，不进入提取快照"
+                >密码列已屏蔽</Badge>
+                <span v-if="currentSheet.sourceRoundText" class="text-muted-foreground">
+                  {{ currentSheet.sourceRoundText }}
+                </span>
+              </div>
 
-          <!-- 合并模式的来源域筛选放在表名这一行右侧：它筛的就是这张表，不另占一行 -->
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <template v-if="showSourceDomainFilter">
-              <span class="font-medium text-slate-400">来源域</span>
-              <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
-                <button
-                  v-for="opt in sourceDomainOptions"
-                  :key="opt.value"
+              <!-- 合并模式的来源域筛选放在表名这一行右侧：它筛的就是这张表，不另占一行 -->
+              <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+                <template v-if="showSourceDomainFilter">
+                  <span class="font-medium text-muted-foreground">来源域</span>
+                  <SegmentedControl v-model="sourceDomainFilter" label="来源域" :options="sourceDomainOptions" />
+                  <span v-if="sourceDomainFilter !== 'all' && !isTopologySheet && !rowLoading && !rowError" class="text-muted-foreground">
+                    共 {{ totalRows }} 条来源域记录
+                  </span>
+                </template>
+                <span v-if="appliedSearch && !isTopologySheet && !rowLoading && !rowError" class="text-xs sm:text-[0.8125rem] text-slate-500">
+                  筛选出 <strong class="text-blue-600 font-semibold">{{ totalRows }}</strong> 条符合条件
+                </span>
+                <Button
+                  v-if="!isTopologySheet && (currentSheet.headers_projected || headerView === 'original')"
                   type="button"
-                  class="h-7 px-2.5 text-xs font-medium transition-colors rounded-[7px]"
-                  :class="sourceDomainFilter === opt.value ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
-                  @click="sourceDomainFilter = opt.value"
+                  variant="outline" size="sm"
+                  :disabled="loading"
+                  @click="toggleHeaderView"
                 >
-                  {{ opt.label }}
-                </button>
+                  {{ headerView === 'current' ? '原始表头' : '新版表头' }}
+                </Button>
+                <Button
+                  v-if="!isTopologySheet"
+                  type="button"
+                  variant="outline" size="sm"
+                  title="弹出大窗口查看表格"
+                  @click="tableExpanded = true"
+                >
+                  <Maximize2 data-icon="inline-start" class="text-slate-500" />
+                  <span>放大表格</span>
+                </Button>
               </div>
-              <span v-if="sourceDomainFilter !== 'all' && !isTopologySheet" class="text-slate-400">
-                共 {{ totalRows }} 条来源域记录
-              </span>
-            </template>
-            <span v-if="searchQuery && !isTopologySheet" class="text-xs sm:text-[0.8125rem] text-slate-500">
-              筛选出 <strong class="text-blue-600 font-semibold">{{ totalRows }}</strong> 条符合条件
-            </span>
-            <button
-              v-if="!isTopologySheet && (currentSheet.headers_projected || headerView === 'original')"
-              type="button"
-              class="btn h-8 px-2.5 text-xs text-slate-700"
-              :disabled="loading"
-              @click="toggleHeaderView"
+            </div>
+
+            <p v-if="!isTopologySheet && currentSheet" class="border-b border-slate-100 bg-white px-4 py-2 text-xs text-muted-foreground sm:hidden">表格可左右滑动查看完整列，也可点击上方「放大表格」。</p>
+
+            <!-- 最少保留 15 行，长屏上把台账的剩余高度分给工作表。 -->
+            <div v-if="isTopologySheet" :style="{ minHeight: `${gridHeight}px` }">
+              <TopologySheet
+                :system-id="systemId"
+                :images="topologyImages"
+                :restricted="currentSheet.image_preview_restricted"
+                :source-round="roundText"
+              />
+            </div>
+            <div
+              v-else-if="currentSheet"
+              ref="gridWrap"
+              class="extract-grid-wrap grow"
+              :style="{ height: `${gridHeight}px` }"
             >
-              {{ headerView === 'current' ? '原始表头' : '新版表头' }}
-            </button>
-            <button
-              v-if="!isTopologySheet"
-              type="button"
-              class="btn h-8 px-2.5 text-xs text-slate-700"
-              title="弹出大窗口查看表格"
-              @click="tableExpanded = true"
-            >
-              <Maximize2 :size="13" class="text-slate-500" />
-              <span>放大表格</span>
-            </button>
-          </div>
-        </div>
-
-        <p v-if="!isTopologySheet && currentSheet" class="border-b border-slate-100 bg-white px-4 py-2 text-xs text-slate-400 sm:hidden">表格可左右滑动查看完整列，也可点击上方「放大表格」。</p>
-
-        <!-- 表格内容：vxe-table 固定 15 行展示高度，超出滚轮滚动，切换工作表时不再向上弹跳 -->
-        <div v-if="isTopologySheet" :style="{ minHeight: `${gridHeight}px` }">
-          <TopologySheet
-            :system-id="systemId"
-            :images="topologyImages"
-            :restricted="currentSheet.image_preview_restricted"
-            :source-round="roundText"
-          />
-        </div>
-        <div
-          v-else-if="currentSheet"
-          ref="gridWrap"
-          class="extract-grid-wrap"
-          :style="{ height: `${gridHeight}px` }"
-        >
-          <vxe-table
-            :key="gridKey"
-            class="extract-grid"
-            :data="gridRows"
-            :height="gridHeight"
-            border
-            stripe
-            :size="gridSize"
-            show-overflow="title"
-            show-header-overflow="title"
-            :row-config="{ isHover: true, keyField: 'row_key' }"
-            :column-config="{ resizable: true }"
-            :keyboard-config="{ isArrow: true, isEnter: false }"
-          >
-            <vxe-column field="row_number" title="#" width="64" fixed="left" align="center" :resizable="false" />
-
-            <vxe-column v-if="isMerged" field="source_review_domain" title="来源域" width="110" fixed="left">
-              <template #default="{ row }">
-                <span
-                  class="inline-block rounded bg-slate-100/90 px-2 py-0.5 text-xs font-medium text-slate-700 border border-slate-200/70 whitespace-nowrap"
-                  :title="rowSourceTitle(row)"
-                >
-                  {{ reviewDomainLabel(row.source_review_domain) }}
-                </span>
-                <span v-if="row.source_extraction_status === 'stale'" class="mt-1 block text-[0.68rem] text-amber-600">已陈旧</span>
-              </template>
-            </vxe-column>
-
-            <vxe-column
-              v-for="(header, cIdx) in currentSheet.headers"
-              :key="cIdx + '-' + header"
-              :field="`c${cIdx}`"
-              :min-width="gridColumnWidth(header, cIdx)"
-              :class-name="cellClass(header, cIdx)"
-              :header-class-name="isKeyColumn(header, cIdx) ? 'extract-key-header' : ''"
-            >
-              <template #header>
-                <div class="whitespace-normal text-left leading-snug font-semibold text-slate-800">
-                  {{ splitHeader(header).title }}
-                </div>
-                <div
-                  v-if="splitHeader(header).sub"
-                  class="mt-0.5 max-w-[180px] text-left text-[0.68rem] font-normal leading-tight text-slate-400"
-                >
-                  {{ splitHeader(header).sub }}
-                </div>
-              </template>
-              <template #default="{ row }">
-                <span v-if="row[`f${cIdx}`]" class="inline-block max-w-full truncate rounded bg-amber-50 px-2 py-0.5 align-bottom font-mono text-xs text-amber-700 border border-amber-200">
-                  {{ row[`c${cIdx}`] }}
-                </span>
-                <span v-else-if="row[`e${cIdx}`]" class="select-none text-slate-300">—</span>
-                <span
-                  v-else-if="isAddressColumn(header)"
-                  class="inline-block max-w-full truncate rounded bg-slate-100/90 px-2 py-0.5 align-bottom font-mono text-xs font-medium text-slate-800 border border-slate-200/70"
-                >
-                  {{ row[`c${cIdx}`] }}
-                </span>
-                <span v-else class="block truncate">{{ row[`c${cIdx}`] }}</span>
-              </template>
-            </vxe-column>
-
-            <!-- 无记录、无匹配或读取失败；加载中也走这里，避免 vxe 的 loading 覆盖层压住表头 -->
-            <template #empty>
-              <div class="py-12 text-center">
-                <div v-if="rowLoading" class="flex items-center justify-center gap-2 text-xs text-slate-400">
-                  <RotateCw :size="14" class="animate-spin text-blue-500" />
-                  <span>正在读取工作表数据…</span>
-                </div>
-                <template v-else-if="rowError">
-                  <p class="text-sm font-semibold text-rose-600">{{ rowError }}</p>
-                  <button type="button" class="mt-2 text-xs text-blue-600" @click="loadRows">重试</button>
-                </template>
-                <template v-else>
-                  <p class="text-sm sm:text-base font-semibold text-slate-600">{{ emptyRowTitle }}</p>
-                  <p class="mt-1 text-xs sm:text-sm text-slate-400">{{ emptyRowHint }}</p>
-                </template>
-              </div>
-            </template>
-          </vxe-table>
-        </div>
-        <div v-if="currentSheet && !isTopologySheet" class="flex items-center justify-end gap-3 border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
-          <span>第 {{ page + 1 }} / {{ Math.max(1, Math.ceil(totalRows / PAGE_SIZE)) }} 页 · 每页 {{ PAGE_SIZE }} 条</span>
-          <button type="button" class="rounded border px-2 py-1 disabled:opacity-40" :disabled="rowLoading || page === 0" @click="page -= 1">上一页</button>
-          <button type="button" class="rounded border px-2 py-1 disabled:opacity-40" :disabled="rowLoading || (page + 1) * PAGE_SIZE >= totalRows" @click="page += 1">下一页</button>
-        </div>
+              <SheetGrid :expanded="false" />
+            </div>
+            <SheetPager v-if="currentSheet && !isTopologySheet" label="工作表分页" />
+          </TabsContent>
+        </Tabs>
       </AppCard>
     </template>
 
@@ -484,15 +432,15 @@
     <Teleport to="body">
       <div
         v-if="sourceTipVisible"
-        class="pointer-events-none fixed z-[90] rounded-xl border border-slate-200/90 bg-white/95 px-4 py-3 shadow-[var(--shadow-pop)] backdrop-blur-md"
+        class="pointer-events-none fixed z-[90] rounded-xl border border-slate-200/90 bg-white px-4 py-3 shadow-[var(--shadow-pop)]"
         :style="sourceTipStyle"
         role="tooltip"
       >
         <div class="flex flex-wrap items-baseline gap-x-2">
           <p class="text-sm font-semibold text-slate-800">数据来源</p>
-          <p class="text-[0.7rem] text-slate-400">共 {{ metaWorkbooks.length }} 类工作簿</p>
+          <p class="text-xs text-muted-foreground">共 {{ metaWorkbooks.length }} 类工作簿</p>
         </div>
-        <p v-if="isMerged" class="mt-0.5 text-[0.7rem] text-slate-500">合并来源：{{ mergedSourceText }}</p>
+        <p v-if="isMerged" class="mt-0.5 text-xs text-slate-500">合并来源：{{ mergedSourceText }}</p>
         <ul v-if="metaWorkbooks.length" class="mt-2 space-y-2.5">
           <li
             v-for="item in metaWorkbooks"
@@ -509,10 +457,10 @@
                   :key="source.review_domain"
                   class="flex items-center gap-1.5"
                 >
-                  <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium border" :class="workbookStatusClass(source.status)" :title="source.error?.message || ''">
+                  <Badge :variant="workbookStatusVariant(source.status)" :title="source.error?.message || ''">
                     {{ reviewDomainLabel(source.review_domain) }}·{{ workbookStatusText(source.status) }}
-                  </span>
-                  <span v-if="source.source_file" class="max-w-64 truncate text-slate-400" :title="source.source_file">
+                  </Badge>
+                  <span v-if="source.source_file" class="max-w-64 truncate text-muted-foreground" :title="source.source_file">
                     {{ source.source_file }}
                   </span>
                 </span>
@@ -520,217 +468,105 @@
 
               <!-- 单轮模式：只有一个工作簿状态与一个来源文件 -->
               <template v-else>
-                <span class="rounded px-1.5 py-0.5 text-[0.7rem] font-medium border" :class="workbookStatusClass(item.data.status)">
+                <Badge :variant="workbookStatusVariant(item.data.status)">
                   {{ workbookStatusText(item.data.status) }}
-                </span>
-                <span class="max-w-72 truncate text-slate-400" :title="item.data.source_file">{{ item.data.source_file || '未提交' }}</span>
+                </Badge>
+                <span class="max-w-72 truncate text-muted-foreground" :title="item.data.source_file">{{ item.data.source_file || (item.data.status === 'missing' ? '未提交' : '源文件未记录') }}</span>
               </template>
 
-              <span v-if="item.data.changes?.status === 'changed'" class="rounded bg-amber-50 px-1.5 py-0.5 text-[0.7rem] text-amber-700 border border-amber-200" :title="formatChangesTooltip(item.data.changes)">
+              <Badge v-if="item.data.changes?.status === 'changed'" variant="warn" :title="formatChangesTooltip(item.data.changes)">
                 有变更
-              </span>
-              <span v-else-if="item.data.changes?.status === 'baseline'" class="text-[0.7rem] text-slate-400" title="本轮为该工作簿的首轮基准数据">
+              </Badge>
+              <span v-else-if="item.data.changes?.status === 'baseline'" class="text-xs text-muted-foreground" title="本轮为该工作簿的首轮基准数据">
                 首轮基准
               </span>
-              <span v-else-if="item.data.changes?.status === 'template_changed'" class="text-[0.7rem] text-slate-500" title="新旧模板表头不同，不按资产增删比较">
+              <span v-else-if="item.data.changes?.status === 'template_changed'" class="text-xs text-slate-500" title="新旧模板表头不同，不按资产增删比较">
                 模板已更新
               </span>
             </div>
-            <p v-if="item.data.error?.message" class="mt-1 text-[0.7rem] text-rose-600">{{ item.data.error.message }}</p>
+            <p v-if="item.data.error?.message" class="mt-1 text-xs text-rose-600">{{ item.data.error.message }}</p>
           </li>
         </ul>
-        <p v-else class="mt-2 text-slate-400">本轮没有可用的来源工作簿。</p>
+        <p v-else class="mt-2 text-muted-foreground">本轮没有可用的来源工作簿。</p>
       </div>
     </Teleport>
 
     <!-- 放大表格弹窗 -->
-    <Teleport to="body">
-      <Transition name="modal">
+    <Dialog v-model:open="tableExpanded">
+      <DialogPortal force-mount>
         <div
           v-if="tableExpanded && currentSheet && !isTopologySheet"
-          class="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/35 p-3 backdrop-blur-xs sm:p-5"
+          ref="expandedDialog"
+          tabindex="-1"
+          class="overlay-enter fixed inset-0 z-[80] flex items-center justify-center bg-[color:var(--color-overlay)] p-3 sm:p-5"
           role="dialog"
+          data-close-on-back
           aria-modal="true"
           :aria-label="`${currentSheet.name} 放大表格`"
           @click.self="tableExpanded = false"
         >
-          <section class="modal-card flex h-[92vh] w-[96vw] max-w-[1800px] flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xl">
+          <section class="modal-card flex h-full w-full min-w-0 flex-col overflow-y-auto rounded-xl border bg-card shadow-lg">
             <!-- 弹窗顶栏 -->
-            <header class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-slate-50/70 px-5 py-3.5">
+            <DialogHeader class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 sm:px-5 sm:py-3">
               <div class="flex min-w-0 flex-wrap items-center gap-2.5">
-                <h3 class="truncate text-base font-bold text-slate-900">{{ currentSheet.name }}</h3>
-                <span class="rounded border border-blue-200/60 bg-blue-50/80 px-2 py-0.5 text-xs font-medium text-blue-700">
-                  {{ currentSheet.sourceTitle }}
-                </span>
+                <DialogTitle class="truncate text-base font-semibold">{{ currentSheet.name }}</DialogTitle>
+                <Badge variant="info">{{ currentSheet.sourceTitle }}</Badge>
                 <span class="text-xs text-slate-500">
-                  共 <strong class="font-semibold text-slate-700">{{ currentSheet.row_count }}</strong> 条记录 ·
-                  <strong class="font-semibold text-slate-700">{{ currentSheet.headers.length }}</strong> 个字段列
+                  共 <strong class="font-semibold text-slate-700">{{ displayCount(currentSheet) }}</strong> 条记录 ·
+                  <strong class="font-semibold text-slate-700">{{ dataColumns.length }}</strong> 个字段列
                 </span>
-                <span v-if="searchQuery" class="text-xs text-slate-500">
+                <span v-if="appliedSearch && !rowLoading && !rowError" class="text-xs text-slate-500">
                   · 筛选出 <strong class="font-semibold text-blue-600">{{ totalRows }}</strong> 条
                 </span>
               </div>
 
-              <div class="flex flex-wrap items-center gap-2.5">
+              <div class="flex min-w-0 flex-wrap items-center gap-2">
                 <template v-if="showSourceDomainFilter">
-                  <span class="text-xs font-medium text-slate-400">来源域</span>
-                  <div class="inline-flex overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white p-0.5 shadow-2xs">
-                    <button
-                      v-for="opt in sourceDomainOptions"
-                      :key="`exp-${opt.value}`"
-                      type="button"
-                      class="h-7 rounded-[7px] px-2.5 text-xs font-medium transition-colors"
-                      :class="sourceDomainFilter === opt.value ? 'bg-blue-600 font-semibold text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100/80'"
-                      @click="sourceDomainFilter = opt.value"
-                    >
-                      {{ opt.label }}
-                    </button>
-                  </div>
+                  <span class="text-sm text-muted-foreground">来源域</span>
+                  <SegmentedControl v-model="sourceDomainFilter" label="来源域" :options="sourceDomainOptions" />
                 </template>
+                <SheetSearch label="搜索放大工作表" />
 
-                <div class="relative w-52 sm:w-64">
-                  <Search :size="14" class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-slate-400" />
-                  <input
-                    v-model="searchQuery"
-                    type="search"
-                    placeholder="搜索当前表格内容..."
-                    class="field h-8.5 w-full pl-8 pr-2.5 text-xs"
-                  >
-                </div>
-
-                <button
-                  type="button"
-                  class="btn h-8.5 px-3 text-xs"
-                  aria-label="关闭放大表格"
-                  @click="tableExpanded = false"
-                >
-                  <Minimize2 :size="14" class="text-slate-500" />
-                  <span>退出放大</span>
-                </button>
+                <DialogClose as-child>
+                  <Button type="button" variant="outline" size="sm" aria-label="关闭放大表格">
+                    <Minimize2 data-icon="inline-start" aria-hidden="true" />
+                    退出放大
+                  </Button>
+                </DialogClose>
               </div>
-            </header>
+            </DialogHeader>
 
             <!-- 弹窗内快捷工作表切换条 -->
-            <div
-              v-if="expandableSheets.length > 1"
-              class="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-100 bg-white px-5 py-2"
-            >
-              <button
-                v-for="entry in expandableSheets"
-                :key="`exp-tab-${entry.sheet.sourceType}-${entry.sheet.name}`"
-                type="button"
-                class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
-                :class="activeIdx === entry.idx
-                  ? 'bg-blue-600 font-semibold text-white shadow-2xs'
-                  : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'"
-                @click="activeIdx = entry.idx"
+            <Tabs v-model="activeIdx" activation-mode="manual" class="min-h-60 min-w-0 flex-1 gap-0">
+              <TabsList
+                aria-label="放大工作表"
+                class="m-2 h-auto! max-h-28 max-w-[calc(100%-1rem)] shrink-0 flex-wrap justify-start gap-1 overflow-y-auto"
               >
-                <span>{{ entry.sheet.name }}</span>
-                <span
-                  class="rounded-full px-1.5 py-0.2 text-[0.65rem]"
-                  :class="activeIdx === entry.idx ? 'bg-white/20 text-white' : 'bg-white text-slate-500'"
+                <TabsTrigger
+                  v-for="entry in expandableSheets"
+                  :key="`exp-tab-${entry.sheet.sourceType}-${entry.sheet.name}`"
+                  :value="entry.idx"
+                  class="h-9 min-w-0 max-w-full flex-none"
                 >
-                  {{ entry.sheet.row_count }}
-                </span>
-              </button>
-            </div>
+                  <span class="truncate">{{ entry.sheet.name }}</span>
+                  <span class="text-xs tabular-nums">{{ displayCount(entry.sheet) }}</span>
+                </TabsTrigger>
+              </TabsList>
 
             <!-- 铺满弹窗主体高度的放大表格 -->
-            <div class="min-h-0 flex-1 bg-white">
-              <vxe-table
-                :key="`expanded-${gridKey}`"
-                class="extract-grid"
-                :data="gridRows"
-                height="100%"
-                border
-                stripe
-                size="small"
-                show-overflow="title"
-                show-header-overflow="title"
-                :row-config="{ isHover: true, keyField: 'row_key' }"
-                :column-config="{ resizable: true }"
-                :keyboard-config="{ isArrow: true, isEnter: false }"
-              >
-                <vxe-column field="row_number" title="#" width="64" fixed="left" align="center" :resizable="false" />
-
-                <vxe-column v-if="isMerged" field="source_review_domain" title="来源域" width="110" fixed="left">
-                  <template #default="{ row }">
-                    <span
-                      class="inline-block whitespace-nowrap rounded border border-slate-200/70 bg-slate-100/90 px-2 py-0.5 text-xs font-medium text-slate-700"
-                      :title="rowSourceTitle(row)"
-                    >
-                      {{ reviewDomainLabel(row.source_review_domain) }}
-                    </span>
-                    <span v-if="row.source_extraction_status === 'stale'" class="mt-1 block text-[0.68rem] text-amber-600">已陈旧</span>
-                  </template>
-                </vxe-column>
-
-                <vxe-column
-                  v-for="(header, cIdx) in currentSheet.headers"
-                  :key="`exp-col-${cIdx}-${header}`"
-                  :field="`c${cIdx}`"
-                  :min-width="gridColumnWidth(header, cIdx)"
-                  :class-name="cellClass(header, cIdx)"
-                  :header-class-name="isKeyColumn(header, cIdx) ? 'extract-key-header' : ''"
-                >
-                  <template #header>
-                    <div class="whitespace-normal text-left font-semibold leading-snug text-slate-800">
-                      {{ splitHeader(header).title }}
-                    </div>
-                    <div
-                      v-if="splitHeader(header).sub"
-                      class="mt-0.5 max-w-[180px] text-left text-[0.68rem] font-normal leading-tight text-slate-400"
-                    >
-                      {{ splitHeader(header).sub }}
-                    </div>
-                  </template>
-                  <template #default="{ row }">
-                    <span v-if="row[`f${cIdx}`]" class="inline-block max-w-full truncate rounded border border-amber-200 bg-amber-50 px-2 py-0.5 align-bottom font-mono text-xs text-amber-700">
-                      {{ row[`c${cIdx}`] }}
-                    </span>
-                    <span v-else-if="row[`e${cIdx}`]" class="select-none text-slate-300">—</span>
-                    <span
-                      v-else-if="isAddressColumn(header)"
-                      class="inline-block max-w-full truncate rounded border border-slate-200/70 bg-slate-100/90 px-2 py-0.5 align-bottom font-mono text-xs font-medium text-slate-800"
-                    >
-                      {{ row[`c${cIdx}`] }}
-                    </span>
-                    <span v-else class="block truncate">{{ row[`c${cIdx}`] }}</span>
-                  </template>
-                </vxe-column>
-
-                <template #empty>
-                  <div class="py-12 text-center">
-                    <div v-if="rowLoading" class="flex items-center justify-center gap-2 text-xs text-slate-400">
-                      <RotateCw :size="14" class="animate-spin text-blue-500" />
-                      <span>正在读取工作表数据…</span>
-                    </div>
-                    <template v-else-if="rowError">
-                      <p class="text-sm font-semibold text-rose-600">{{ rowError }}</p>
-                      <button type="button" class="mt-2 text-xs text-blue-600" @click="loadRows">重试</button>
-                    </template>
-                    <template v-else>
-                      <p class="text-sm font-semibold text-slate-600">{{ emptyRowTitle }}</p>
-                      <p class="mt-1 text-xs text-slate-400">{{ emptyRowHint }}</p>
-                    </template>
-                  </div>
-                </template>
-              </vxe-table>
-            </div>
-
-            <!-- 底部翻页栏 -->
-            <footer class="flex shrink-0 items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/70 px-5 py-2.5 text-xs text-slate-500">
-              <span class="text-[0.72rem] text-slate-400">支持拖拽列边框调整列宽 · 按 Esc 退出放大</span>
-              <div class="flex items-center gap-3">
-                <span>第 {{ page + 1 }} / {{ Math.max(1, Math.ceil(totalRows / PAGE_SIZE)) }} 页 · 每页 {{ PAGE_SIZE }} 条</span>
-                <button type="button" class="rounded border bg-white px-2.5 py-1 disabled:opacity-40" :disabled="rowLoading || page === 0" @click="page -= 1">上一页</button>
-                <button type="button" class="rounded border bg-white px-2.5 py-1 disabled:opacity-40" :disabled="rowLoading || (page + 1) * PAGE_SIZE >= totalRows" @click="page += 1">下一页</button>
-              </div>
+              <TabsContent :value="activeIdx" class="min-h-0 min-w-0">
+                <SheetGrid :expanded="true" />
+              </TabsContent>
+            </Tabs>
+            <footer class="shrink-0">
+              <p class="hidden px-4 py-2 text-xs text-muted-foreground sm:block">拖拽列边框调整列宽 · 按 Esc 退出放大</p>
+              <SheetPager label="放大工作表分页" />
             </footer>
           </section>
         </div>
-      </Transition>
-    </Teleport>
+      </DialogPortal>
+    </Dialog>
+
 
     <LedgerHistoryDrawer
       :open="ledgerOpen"
@@ -743,12 +579,24 @@
 </template>
 
 <script setup>
+import { Button } from '@/components/ui/button'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Dialog, DialogClose, DialogHeader, DialogPortal, DialogTitle } from '@/components/ui/dialog'
+import SegmentedControl from '../ui/SegmentedControl.vue'
+import AppPagination from '../ui/AppPagination.vue'
+import { createReusableTemplate } from '@vueuse/core'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertCircle, ChevronDown, Download, FileSpreadsheet, History, Maximize2, Minimize2, RotateCw, Search, Sparkles } from 'lucide-vue-next'
 // 只按需引入表格与列，避免整包注册（vxe-grid/toolbar 等）把首屏体积翻倍。
 import VxeTable from 'vxe-table/es/table/index.js'
 import VxeColumn from 'vxe-table/es/column/index.js'
 import AppCard from '../ui/AppCard.vue'
+import { useModalFocus } from '../../composables/useModalFocus'
 import LedgerHistoryDrawer from '../assets/LedgerHistoryDrawer.vue'
 import TopologySheet from './TopologySheet.vue'
 import { downloadSourceWorkbook, downloadSystemExtractionsXlsx, fetchAssetSummary, fetchExtractionMetadata, fetchExtractionRows, retryAssetSummary, scopeParams } from '../../api'
@@ -756,6 +604,11 @@ import { readBlobError, readError, reviewDomainLabel, reviewDomainOf, saveBlob }
 import { workbookSources } from '../../lib/workbookSources'
 // 语言包与完整 CSS 由共享模块安装。
 import '../../lib/vxe'
+
+const [DefineSearch, SheetSearch] = createReusableTemplate()
+const [DefineGrid, SheetGrid] = createReusableTemplate()
+const [DefineGridState, GridState] = createReusableTemplate()
+const [DefinePager, SheetPager] = createReusableTemplate()
 
 const props = defineProps({
   systemId: { type: [Number, String], default: null },
@@ -817,6 +670,8 @@ const downloadingSource = ref('')
 const sourceError = ref('')
 const ledgerOpen = ref(false)
 const tableExpanded = ref(false)
+const expandedDialog = ref(null)
+useModalFocus(expandedDialog, () => tableExpanded.value, () => { tableExpanded.value = false })
 const selectedCategory = ref('all') // 'all' 或 WORKBOOK_LABELS 中的工作簿类型
 const activeIdx = ref(0)
 const headerView = ref('current')
@@ -831,9 +686,14 @@ const sourceDomainFilter = ref('all')
 const page = ref(0)
 const PAGE_SIZE = 100
 const pageRows = ref([])
+const sampleCounts = ref({})
+const staleSheet = ref(false)
 const totalRows = ref(0)
 const rowLoading = ref(false)
 const rowError = ref('')
+const summaryError = ref('')
+const summaryStale = ref(false)
+const pollingSummary = ref(false)
 let dataController = null
 let rowsController = null
 let searchTimer = null
@@ -875,7 +735,7 @@ const extractionScope = computed(() => ({ ...scope.value, header_view: headerVie
 const sourceRuns = computed(() => (isMerged.value ? extractions.value.source_runs : []))
 
 const mergedSourceText = computed(() => sourceRuns.value
-  .map((source) => `${reviewDomainLabel(source.review_domain)}第 ${source.domain_run_no ?? source.run_no} 轮`)
+  .map((source) => roundText(source.review_run_id) || reviewDomainLabel(source.review_domain))
   .join('、'))
 
 // 轮次 id -> 轮次对象：合并模式用顶层 source_runs，单轮模式回落到 rounds 列表。
@@ -896,17 +756,20 @@ const sourceRunMap = computed(() => {
 })
 
 // 轮次文字：「B 域第 2 轮（域内第 2 轮）」；域无从得知时只给全局轮次。
-function roundText(runId) {
+function roundLabel(runNo, domainNo) {
+  return [runNo && '第 ' + runNo + ' 轮', domainNo && '域内第 ' + domainNo + ' 轮'].filter(Boolean).join(' · ')
+}
+
+function roundText(runId, expectedDomain = '') {
   if (!runId) return ''
-  const merged = sourceRunMap.value[runId]
-  if (merged) {
-    return `${reviewDomainLabel(merged.review_domain)}第 ${merged.run_no} 轮（域内第 ${merged.domain_run_no ?? merged.run_no} 轮）`
-  }
-  const round = roundMap.value[runId]
+  const round = sourceRunMap.value[runId] || roundMap.value[runId]
+    || (extractions.value?.review_run_id === runId ? extractions.value : null)
   if (!round) return ''
   const domain = reviewDomainOf(round.review_domain || round.domain)
+  if (expectedDomain && domain !== reviewDomainOf(expectedDomain)) return ''
   const domainPart = domain && domain !== 'all' ? reviewDomainLabel(domain) : ''
-  return `${domainPart}第 ${round.run_no} 轮（域内第 ${round.domain_run_no ?? round.run_no} 轮）`
+  const roundPart = roundLabel(round.run_no, round.domain_run_no)
+  return roundPart ? domainPart + roundPart : ''
 }
 
 // 只列出后端实际返回的工作簿；不属于当前范围、或未提交的工作簿整个键都不存在。
@@ -938,7 +801,7 @@ const metaWorkbooks = computed(() => Object.entries(WORKBOOK_LABELS)
 
 // summary.source_run_id 是生成说明所在的轮次，不代表该轮次有资产表，文案要与此区分。
 const assetSummaryRoundText = computed(() => {
-  const text = roundText(assetSummary.value?.source_run_id)
+  const text = roundText(assetSummary.value?.source_run_id, extractions.value?.review_domain)
   return text ? `概述生成于 ${text}` : ''
 })
 
@@ -952,13 +815,18 @@ const summarySections = computed(() => {
     const fromRun = sourceRuns.value.find((s) => reviewDomainOf(s.review_domain) === domain)
     const retryRunId = fromRun?.review_run_id || null
     const status = item.status || 'unavailable'
+    const viewed = roundLabel(fromRun?.run_no, fromRun?.domain_run_no)
+    const generated = roundText(item.source_run_id, domain)
     return {
       key: `${domain}-${idx}`,
       reviewDomain: domain,
       status,
       text: item.text || '',
       error: item.error?.message || '',
-      runText: fromRun ? `域内第 ${fromRun.domain_run_no ?? fromRun.run_no} 轮` : '',
+      runText: [
+        viewed && '查看 ' + viewed,
+        item.text && item.source_run_id !== retryRunId && (generated ? '概述生成于 ' + generated : '概述生成轮次未记录'),
+      ].filter(Boolean).join(' · '),
       retryRunId,
       canRetry: Boolean(retryRunId) && status === 'failed',
     }
@@ -976,13 +844,14 @@ const allSheets = computed(() => {
       if (sheet.name.includes('填写说明')) return
       const isTopology = kind === 'assets' && sheet.name === '系统拓扑图'
       // 合并模式下工作簿的 source_run_id 只是首个可用来源，挂到每个 Sheet 上会误导，故只在单轮模式显示。
-      const sourceRound = !isMerged.value && workbook.source_run_id ? roundText(workbook.source_run_id) : ''
+      const sourceRound = !isMerged.value && workbook.source_run_id
+        ? roundText(workbook.source_run_id, extractions.value.review_domain) : ''
       list.push({
         ...sheet,
         isTopology,
         images: (sheet.images || []).map(image => ({
           ...image,
-          source_run_id: image.source_run_id || workbook.source_run_id,
+          source_run_id: image.source_run_id || (!isMerged.value ? workbook.source_run_id : null),
         })),
         sourceType: kind,
         sourceTitle: label,
@@ -1051,24 +920,17 @@ const showSourceDomainFilter = computed(() => isMerged.value
   && Boolean(currentSheet.value)
   && sourceDomainOptions.value.length > 2)
 
-// 某个来源解析失败或沿用旧值时后端会把工作簿整体压成 stale；
-// 各域状态已在「数据来源」浮层里逐条列出，行上还有「已陈旧」标记，这里不再重复提示。
-
-// 合并后同一行的来源域由 source_review_domain 标识；来源轮次取行上的 source_run_id。
-function rowSourceTitle(row) {
-  const text = roundText(row.source_run_id)
-  if (text) return `来自 ${text}`
-  const label = reviewDomainLabel(row.source_review_domain)
-  return row.source_run_id ? `${label}（沿用历史轮次数据）` : label
-}
+// 保留源列下标，以免隐藏原表自带的序号后把业务字段和值错配。
+const dataColumns = computed(() => (currentSheet.value?.headers || [])
+  .map((header, cIdx) => ({ header, cIdx }))
+  .filter(({ header }) => String(header).replace(/\s/g, '') !== '序号'))
 
 // 材料模板里用来做填表说明的【示例】行会被当成真实数据提取出来；它不属于交维内容，展示时直接屏蔽。
 function isSampleRow(row) {
   if (row?.is_sample === true) return true
   return (row?.values || []).some((value) => {
-    if (typeof value === 'string') return value.includes('【示例】')
-    if (isFormula(value)) return String(value.formula || '').includes('【示例】')
-    return false
+    const text = isFormula(value) ? value.formula : value
+    return typeof text === 'string' && /【示例】|模板示例/.test(text)
   })
 }
 
@@ -1079,12 +941,31 @@ function sheetKey(sheet) {
 function hideSampleOnlySheet(sheet) {
   const key = sheetKey(sheet)
   if (!key || sampleOnlySheets.value.has(key)) return
+  const selectedKey = sheetKey(currentSheet.value)
   const next = new Set(sampleOnlySheets.value)
   next.add(key)
   sampleOnlySheets.value = next
+  // 后台隐藏前面的示例表会改变下标。保留当前表，也保留其筛选、页码与放大状态。
+  const index = displaySheets.value.findIndex(item => sheetKey(item) === selectedKey)
+  if (index >= 0) activeIdx.value = index
+}
+
+function displayCount(sheet) {
+  return Math.max(0, Number(sheet.row_count || 0) - (sampleCounts.value[sheetKey(sheet)] || 0))
+}
+
+function checkSamples(sheet, result) {
+  if (Number.isSafeInteger(result.sample_count)) {
+    sampleCounts.value[sheetKey(sheet)] = result.sample_count
+    return result.sample_count > 0 && result.sample_count === result.row_count
+  }
+  // 兼容旧接口。仅在拿到了未筛选的整张工作表时才判定为纯示例表。
+  const rows = result.rows || []
+  return rows.length && Number(result.total ?? rows.length) <= rows.length && rows.every(isSampleRow)
 }
 
 function resetSampleProbes() {
+  sampleCounts.value = {}
   clearTimeout(probeTimer)
   probeTimer = null
   probeControllers.forEach((controller) => controller.abort())
@@ -1093,13 +974,14 @@ function resetSampleProbes() {
 }
 
 // 只探测行数很少的工作表：整表只有【示例】说明行时，页签直接不显示。
-// 行数较多的表一定有真实数据，不必额外请求；探测失败就保留页签，打开时再按实际行判断。
+// 大表及探测失败的页签在选中时再判断。
 async function probeSampleOnlySheets() {
   if (!props.systemId) return
   const scopeValue = extractionScope.value
   const targets = allSheets.value.filter((sheet) => {
     const count = Number(sheet.row_count)
-    return count > 0 && count <= SAMPLE_PROBE_MAX_ROWS && !sampleOnlySheets.value.has(sheetKey(sheet))
+    return count > 0 && count <= SAMPLE_PROBE_MAX_ROWS && sampleCounts.value[sheetKey(sheet)] == null
+      && !sampleOnlySheets.value.has(sheetKey(sheet))
   })
   for (const sheet of targets) {
     const controller = new AbortController()
@@ -1110,19 +992,20 @@ async function probeSampleOnlySheets() {
         workbook_type: sheet.sourceType,
         sheet_name: sheet.name,
         offset: 0,
-        limit: 100,
+        limit: SAMPLE_PROBE_MAX_ROWS,
+        exclude_samples: true,
       }, controller.signal)
       if (controller.signal.aborted) return
-      const rows = result.rows || []
-      const total = Number(result.total ?? rows.length)
-      if (rows.length && total <= rows.length && rows.every(isSampleRow)) hideSampleOnlySheet(sheet)
+      if (matchesSheet(result, sheet) && checkSamples(sheet, result)) hideSampleOnlySheet(sheet)
     } catch (_error) {
       if (controller.signal.aborted) return
     }
   }
 }
 
-const filteredRows = computed(() => pageRows.value.filter((row) => !isSampleRow(row)))
+const filteredRows = computed(() => sampleCounts.value[sheetKey(currentSheet.value)] == null
+  ? pageRows.value.filter(row => !isSampleRow(row))
+  : pageRows.value)
 
 // 表格容器实测宽度决定列宽与行密度：窄屏/浏览器放大时收窄列、改用 mini 行高，
 // 宽屏再恢复完整默认列宽。用容器宽度而不是 window.innerWidth，避免侧边栏折叠时判断失真。
@@ -1130,7 +1013,7 @@ const gridWrap = ref(null)
 const gridWidth = ref(0)
 let gridObserver = null
 
-// 表格固定保留 15 行高度（small 行高 40px / mini 行高 36px + 表头），超出在表内滚轮滚动，切换工作表不弹跳。
+// 维持分页与换表时的最低高度，避免行数变化造成上下跳动。
 const GRID_VISIBLE_ROWS = 15
 
 const GRID_WIDTH_PRESETS = {
@@ -1201,18 +1084,13 @@ watch(currentSheet, async (sheet) => {
 // vxe-table 按 field 取值：把 values 数组摊平成 c{idx}，并预计算公式/空值标记，
 // 这样列宽拖拽、溢出提示和后续复制拿到的都是单元格实际文本。
 const gridRows = computed(() => filteredRows.value.map((row, index) => {
-  const flat = {
-    ...row,
-    row_key: `${row.source_review_domain || ''}-${row.row_number || index}-${index}`,
-    // 行号按当前页连续编号：源 Excel 行号会因屏蔽【示例】行而跳号，和表内「序号」列对不上。
-    row_number: page.value * PAGE_SIZE + index + 1,
-  }
-  ;(currentSheet.value?.headers || []).forEach((_header, cIdx) => {
+  const flat = { display_index: page.value * PAGE_SIZE + index + 1 }
+  for (const { cIdx } of dataColumns.value) {
     const value = row.values?.[cIdx]
     flat[`c${cIdx}`] = cellText(value)
     flat[`f${cIdx}`] = isFormula(value)
     flat[`e${cIdx}`] = !isFormula(value) && !hasCellValue(value)
-  })
+  }
   return flat
 }))
 
@@ -1250,11 +1128,38 @@ const emptyRowTitle = computed(() => {
   return searchQuery.value ? '未找到匹配记录' : '暂无记录'
 })
 
+// 聚合元信息、分页和概述是独立请求，期间可能有新一轮完成。
+function matchesSnapshot(result) {
+  const snapshot = extractions.value
+  if (!snapshot || !result) return false
+  if (result.system_id != null && String(result.system_id) !== String(props.systemId)) return false
+  if (result.review_domain && result.review_domain !== snapshot.review_domain) return false
+  if (result.review_run_id != null && result.review_run_id !== snapshot.review_run_id) return false
+  if (Array.isArray(result.source_runs)) {
+    return result.source_runs.length === sourceRuns.value.length && result.source_runs.every(run =>
+      sourceRunMap.value[run.review_run_id]?.review_domain === run.review_domain)
+  }
+  return true
+}
+
+function matchesSheet(result, sheet) {
+  return matchesSnapshot(result)
+    && (!result.workbook_type || result.workbook_type === sheet.sourceType)
+    && (!result.sheet_name || result.sheet_name === sheet.name)
+    && (!result.headers || JSON.stringify(result.headers) === JSON.stringify(sheet.headers))
+}
+
+function retryRows() {
+  if (staleSheet.value) loadData(true, sheetKey(currentSheet.value))
+  else loadRows()
+}
+
 async function loadRows() {
   rowsController?.abort()
   const controller = new AbortController()
   rowsController = controller
   pageRows.value = []
+  staleSheet.value = false
   rowError.value = ''
   const sheet = currentSheet.value
   if (loading.value || !sheet || sheet.isTopology || !props.systemId) {
@@ -1268,45 +1173,51 @@ async function loadRows() {
       ...extractionScope.value,
       workbook_type: sheet.sourceType, sheet_name: sheet.name,
       offset: page.value * PAGE_SIZE, limit: PAGE_SIZE, q: appliedSearch.value,
+      exclude_sequence_from_search: appliedSearch.value ? true : undefined,
       source_review_domain: sourceDomainFilter.value,
+      // 合并模式仍需服务端核对行的来源域，防止历史错标记录混入筛选结果。
+      exclude_samples: true, include_source: isMerged.value,
     }, controller.signal)
-    if (controller.signal.aborted) return
-    // 打开的工作表如果整表都是被屏蔽的【示例】行，就不再保留这个页签，直接切到相邻工作表。
-    const rows = result.rows || []
-    const onlySamples = !appliedSearch.value
-      && sourceDomainFilter.value === 'all'
-      && page.value === 0
-      && rows.length > 0
-      && Number(result.total ?? rows.length) <= rows.length
-      && rows.every(isSampleRow)
-    if (onlySamples) {
+    if (controller.signal.aborted || rowsController !== controller) return
+    if (!matchesSheet(result, sheet)) {
+      staleSheet.value = true
+      rowError.value = '工作表版本已变化，请重试以更新台账。'
+      return
+    }
+    const onlySamples = checkSamples(sheet, result)
+    if (onlySamples && !appliedSearch.value && sourceDomainFilter.value === 'all' && page.value === 0) {
       hideSampleOnlySheet(sheet)
       return
     }
-    pageRows.value = result.rows
     totalRows.value = result.total
+    if (page.value > 0 && page.value * PAGE_SIZE >= totalRows.value) {
+      page.value = Math.max(0, Math.ceil(totalRows.value / PAGE_SIZE) - 1)
+      return
+    }
+    pageRows.value = result.rows || []
   } catch (err) {
-    if (!controller.signal.aborted) rowError.value = readError(err, '读取工作表失败。')
+    if (!controller.signal.aborted) {
+      staleSheet.value = err.response?.data?.detail?.code === 'EXTRACTION_SHEET_NOT_FOUND'
+      rowError.value = readError(err, '读取工作表失败。')
+    }
   } finally {
     if (rowsController === controller) rowLoading.value = false
   }
 }
 
-let watchedSheet = currentSheet.value
-watch([currentSheet, page, sourceDomainFilter, appliedSearch], ([sheet]) => {
-  const sheetChanged = sheetKey(sheet) !== sheetKey(watchedSheet)
-  watchedSheet = sheet
-  if (sheetChanged) {
-    if (page.value !== 0) {
-      page.value = 0
-      return
-    }
-    if (sourceDomainFilter.value !== 'all') {
-      sourceDomainFilter.value = 'all'
-      return
-    }
-  }
-  loadRows()
+watch([currentSheet, page, sourceDomainFilter, appliedSearch], ([sheet, , domain, query], [previousSheet, , previousDomain, previousQuery]) => {
+  const sheetChanged = sheetKey(sheet) !== sheetKey(previousSheet)
+  // 搜索防抖尚未结束时切表或切域，直接使用新关键词，不能先发旧条件请求。
+  const scopeChanged = sheetChanged || domain !== previousDomain
+  if (scopeChanged) clearTimeout(searchTimer)
+  const applySearch = scopeChanged && searchQuery.value.trim() !== query
+  const resetDomain = sheetChanged && domain !== 'all'
+  const resetPage = page.value !== 0 && (scopeChanged || query !== previousQuery)
+  if (scopeChanged || query !== previousQuery) totalRows.value = 0
+  if (applySearch) appliedSearch.value = searchQuery.value.trim()
+  if (resetDomain) sourceDomainFilter.value = 'all'
+  if (resetPage) page.value = 0
+  if (!applySearch && !resetDomain && !resetPage) loadRows()
 })
 watch(searchQuery, () => {
   rowsController?.abort()
@@ -1355,7 +1266,7 @@ function isCodeLike(header) {
 }
 
 function cellClass(header, idx) {
-  const classes = []
+  const classes = ['cursor-pointer']
   if (isKeyColumn(header, idx)) {
     classes.push('font-semibold text-slate-900')
   } else {
@@ -1392,7 +1303,7 @@ function formatChangesTooltip(changes) {
 
 function workbookStatusText(status) {
   const map = {
-    ready: '本轮解析',
+    ready: '已解析',
     inherited: '沿用历史',
     stale: '材料已陈旧',
     missing: '未提交',
@@ -1402,12 +1313,12 @@ function workbookStatusText(status) {
   return map[status] || status || '未知'
 }
 
-function workbookStatusClass(status) {
-  if (status === 'ready') return 'bg-emerald-50 text-emerald-700 border-emerald-200'
-  if (status === 'inherited') return 'bg-blue-50 text-blue-700 border-blue-200'
-  if (status === 'stale') return 'bg-amber-50 text-amber-700 border-amber-200'
-  if (status === 'failed' || status === 'ambiguous') return 'bg-rose-50 text-rose-700 border-rose-200'
-  return 'bg-slate-100 text-slate-600 border-slate-200'
+function workbookStatusVariant(status) {
+  if (status === 'ready') return 'ok'
+  if (status === 'inherited') return 'info'
+  if (status === 'stale') return 'warn'
+  if (status === 'failed' || status === 'ambiguous') return 'bad'
+  return 'neutral'
 }
 
 function summaryStatusText(status, text = '') {
@@ -1423,11 +1334,11 @@ function summaryStatusText(status, text = '') {
   return map[status] || status || '未就绪'
 }
 
-function summaryStatusBadgeClass(status) {
-  if (status === 'ready') return 'bg-emerald-50 text-emerald-700 border-emerald-200/60'
-  if (status === 'pending' || status === 'generating') return 'bg-blue-50 text-blue-700 border-blue-200/60'
-  if (status === 'failed') return 'bg-rose-50 text-rose-700 border-rose-200/60'
-  return 'bg-slate-100 text-slate-600 border-slate-200/60'
+function summaryStatusVariant(status) {
+  if (status === 'ready') return 'ok'
+  if (status === 'pending' || status === 'generating') return 'info'
+  if (status === 'failed') return 'bad'
+  return 'neutral'
 }
 
 function toggleHeaderView() {
@@ -1439,9 +1350,16 @@ function toggleHeaderView() {
 
 async function loadData(resetPoll = true, selectedSheetKey = null) {
   dataController?.abort()
+  summaryError.value = ''
+  summaryStale.value = false
+  pollingSummary.value = false
+  retryingRunId.value = null
   sourcesOpen.value = false
   downloadingSource.value = ''
   sourceError.value = ''
+  hideSourceTip()
+  downloadError.value = ''
+  downloadingXlsx.value = false
   rowsController?.abort()
   pageRows.value = []
   clearTimeout(pollTimer)
@@ -1462,6 +1380,12 @@ async function loadData(resetPoll = true, selectedSheetKey = null) {
   try {
     const res = await fetchExtractionMetadata(props.systemId, extractionScope.value, controller.signal)
     if (controller.signal.aborted) return
+    if ((res.system_id != null && String(res.system_id) !== String(props.systemId))
+      || (props.runId && res.review_run_id != null && String(res.review_run_id) !== String(props.runId))) {
+      error.value = '台账范围已变化，请重试。'
+      tableExpanded.value = false
+      return
+    }
     extractions.value = res
     if (selectedSheetKey) {
       const index = displaySheets.value.findIndex((sheet) => sheetKey(sheet) === selectedSheetKey)
@@ -1472,7 +1396,10 @@ async function loadData(resetPoll = true, selectedSheetKey = null) {
     probeTimer = setTimeout(probeSampleOnlySheets, 1200)
     schedulePoll()
   } catch (err) {
-    if (!controller.signal.aborted) error.value = readError(err, '读取标准清单提取数据失败。')
+    if (!controller.signal.aborted) {
+      tableExpanded.value = false
+      error.value = readError(err, '读取标准清单提取数据失败。')
+    }
   } finally {
     if (resetPoll && dataController === controller) {
       loading.value = false
@@ -1483,19 +1410,28 @@ async function loadData(resetPoll = true, selectedSheetKey = null) {
 async function pollSummary() {
   const systemId = props.systemId
   const controller = dataController
-  if (!systemId || !controller || controller.signal.aborted) return
+  if (!systemId || !controller || controller.signal.aborted || pollingSummary.value) return
+  clearTimeout(pollTimer)
+  pollingSummary.value = true
   try {
     // 聚合模式同样只取轻量的 assets-summary，参数与 metadata 保持同一范围。
     const result = await fetchAssetSummary(systemId, scopeParams({ reviewDomain: props.reviewDomain, runId: props.runId }), controller.signal)
     if (controller.signal.aborted || dataController !== controller) return
-    if (result && extractions.value) {
-      extractions.value.summary = result.summary
+    if (!matchesSnapshot(result)) {
+      summaryStale.value = true
+      summaryError.value = '概述轮次已变化，请刷新台账。'
+      return
     }
-    rowError.value = ''
+    extractions.value.summary = result.summary
+    summaryError.value = ''
   } catch (err) {
-    if (!controller.signal.aborted) rowError.value = readError(err, '读取概述状态失败。')
+    if (!controller.signal.aborted) summaryError.value = readError(err, '读取概述状态失败。')
+  } finally {
+    if (!controller.signal.aborted && dataController === controller) {
+      pollingSummary.value = false
+      schedulePoll()
+    }
   }
-  if (!controller.signal.aborted) schedulePoll()
 }
 
 // 历史轮次由后台按批回填接口清单概述：assets 行可能还不存在，summary 也可能为空；
@@ -1517,6 +1453,7 @@ function summaryAwaitingBackfill() {
 
 function schedulePoll() {
   clearTimeout(pollTimer)
+  if (summaryStale.value) return
   const status = assetSummary.value?.status
   if (status === 'pending' || status === 'generating') {
     if (pollCount < MAX_POLLS) {
@@ -1537,8 +1474,7 @@ function schedulePoll() {
 }
 
 function sourceRoundText(source) {
-  const round = currentRunNo.value ? `第 ${currentRunNo.value} 轮` : ''
-  return roundText(source.runId) || `${reviewDomainLabel(source.domain)}${round}`
+  return roundText(source.runId, source.domain) || reviewDomainLabel(source.domain)
 }
 
 async function downloadSource(source) {
@@ -1559,17 +1495,20 @@ async function downloadSource(source) {
 }
 
 async function downloadXlsx() {
-  if (!props.systemId || downloadingXlsx.value) return
+  const signal = dataController?.signal
+  if (!props.systemId || !signal || signal.aborted || downloadingXlsx.value) return
   downloadingXlsx.value = true
   downloadError.value = ''
   try {
-    const { blob, filename } = await downloadSystemExtractionsXlsx(props.systemId, scope.value)
-    saveBlob(blob, filename)
+    const { blob, filename } = await downloadSystemExtractionsXlsx(props.systemId, scope.value, signal)
+    if (!signal.aborted) saveBlob(blob, filename)
   } catch (err) {
     // 下载失败只提示本行，避免整页被错误卡片替换掉。
-    downloadError.value = await readBlobError(err, '提取信息表下载失败。')
+    if (signal.aborted) return
+    const message = await readBlobError(err, '提取信息表下载失败。')
+    if (!signal.aborted) downloadError.value = message
   } finally {
-    downloadingXlsx.value = false
+    if (!signal.aborted) downloadingXlsx.value = false
   }
 }
 
@@ -1577,8 +1516,9 @@ async function downloadXlsx() {
 // 单轮模式不带参数，回落到当前查看的轮次。
 async function handleRetrySummary(retryRunId = null) {
   const targetRunId = Number(retryRunId) || props.runId || extractions.value?.review_run_id
-  if (!props.systemId || !targetRunId || retryingRunId.value !== null) return
+  if (!props.systemId || !targetRunId || retryingRunId.value !== null || pollingSummary.value) return
   const controller = dataController
+  clearTimeout(pollTimer)
   retryingRunId.value = targetRunId
   try {
     await retryAssetSummary(props.systemId, targetRunId)
@@ -1591,9 +1531,12 @@ async function handleRetrySummary(retryRunId = null) {
     probeCount = 0
     await pollSummary()
   } catch (err) {
-    if (!controller?.signal.aborted && dataController === controller) error.value = readError(err, '重试生成概述失败。')
+    if (!controller?.signal.aborted && dataController === controller) {
+      summaryError.value = readError(err, '重试生成概述失败。')
+      schedulePoll()
+    }
   } finally {
-    retryingRunId.value = null
+    if (dataController === controller) retryingRunId.value = null
   }
 }
 
@@ -1609,22 +1552,15 @@ watch(
     searchQuery.value = ''
     appliedSearch.value = ''
     sourceDomainFilter.value = 'all'
-    downloadError.value = ''
+    tableExpanded.value = false
+    ledgerOpen.value = false
     loadData()
   },
   { immediate: true },
 )
 
-function handleExpandedEsc(event) {
-  if (event.key === 'Escape' && tableExpanded.value) {
-    event.preventDefault()
-    tableExpanded.value = false
-  }
-}
-
 onMounted(() => {
   window.addEventListener('resize', handleGridResize)
-  window.addEventListener('keydown', handleExpandedEsc)
 })
 
 onBeforeUnmount(() => {
@@ -1637,6 +1573,5 @@ onBeforeUnmount(() => {
   gridObserver?.disconnect()
   gridObserver = null
   window.removeEventListener('resize', handleGridResize)
-  window.removeEventListener('keydown', handleExpandedEsc)
 })
 </script>

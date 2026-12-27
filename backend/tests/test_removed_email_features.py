@@ -27,6 +27,9 @@ class RemovedEmailFeaturesTests(unittest.TestCase):
         self.assertFalse(any("system-information-profile" in path for path in paths))
 
     def test_force_pass_defers_email_until_progress_summary_is_ready(self):
+        async def receive():
+            return {"type": "http.request", "body": b""}
+
         request = Request({
             "type": "http",
             "asgi": {"version": "3.0"},
@@ -35,14 +38,15 @@ class RemovedEmailFeaturesTests(unittest.TestCase):
             "scheme": "http",
             "path": "/api/systems/1/force-pass",
             "raw_path": b"/api/systems/1/force-pass",
-            "query_string": b"",
+            "query_string": b"review_domain=S&base_run_id=41",
             "headers": [],
             "server": ("testserver", 80),
             "client": ("testclient", 50000),
             "root_path": "",
             "app": main.app,
             "path_params": {"system_id": 1},
-        })
+            "state": {"auth_session": SimpleNamespace(username="reviewer")},
+        }, receive)
         session_factory = MagicMock()
         session_factory.return_value.__enter__.return_value = object()
         session_factory.return_value.__exit__.return_value = False
@@ -51,9 +55,11 @@ class RemovedEmailFeaturesTests(unittest.TestCase):
             main,
             "force_pass_system",
             return_value={"run": {"id": 42}, "message": "temporary"},
-        ):
+        ) as force_pass:
             response = asyncio.run(main.force_pass_system_review(1, request))
             result = json.loads(response.body)
+            force_pass.assert_called_once_with(session_factory.return_value.__enter__.return_value, 1, "S", 41,
+                                              username="reviewer", reason=None)
         self.assertNotIn("notification", result)
         self.assertEqual(result["message"], "已人工确认通过。")
 

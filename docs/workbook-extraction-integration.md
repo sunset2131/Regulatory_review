@@ -104,6 +104,18 @@ BM/S 返回 `workbooks.interfaces`、`workbooks.assets`；提交可选容器清�
 
 ### 历史清单表头
 
+### 提取台账的分页、搜索与来源字段
+
+管理端的 `GET /api/systems/{system_id}/extractions/rows` 支持以下可选开关。默认关闭，外部接口及导出规则不变。
+
+- `exclude_samples=true` 会在按来源和关键字筛选、计算总数及分页前剔除示例。响应增加 `sample_count`。原始工作表行数为 `row_count`，页数根据筛选后的 `total` 和 `limit` 计算。
+- `exclude_sequence_from_search=true` 使关键字搜索跳过表头去除空白后恰为“序号”的列。按各域当前表头查找列，先筛选再分页。业务编号、编号和其他字段仍可搜索。此选项不改变响应的列顺序、单元格内容或原始行号。
+- 普通和放大台账按筛选结果生成唯一的展示序号，每页从 `offset + 1` 开始。只显示序号与提取字段，隐藏原表自带的序号、原表行号与行级来源域。来源域仍可在工作表级筛选。
+- `include_source=true` 增加 `row_sources`。按每行来源域查找，不用合并工作簿第一项代替。每个域含 `review_run_id`、`status`、`source_run_id`、`source_run_no`、`source_domain_run_no`、`source_file`、`columns`。前者是当前快照，来源轮次可能更早。文件只返回基本文件名。
+- `columns` 与响应表头顺序一一对应。核对原件时，将其中的 Excel 列标和原行号组合。补列、脱敏账号列、缺失或不可信的来源映射可能为空。合并单元格还要核对原件左上角，不从展示顺序推断未知坐标。概述单独保留生成轮次。
+
+### 表头模式
+
 `/extractions/metadata` 和 `/extractions/rows` 均接受可选参数 `header_view=original|current`，默认 `original`。信息提取页面默认请求 `current`，并可切换「原始表头」。调用方应将同一模式传给元数据及分页接口，继续按 `headers` 的下标读取 `values`。
 
 可安全对齐的旧表会按新版列序返回，新增列值为 `null`。实际对齐的工作表元数据和分页结果附 `headers_projected: true`，页面据此显示「旧数据格式已兼容」。旧列中的示例标记会随行保存在 `is_sample`。多域查询在合并前对齐，搜索基于当前模式返回的字段值。旧 OS 单设备表及无法安全匹配的表继续提供原始表头。完整快照和 XLSX 下载始终读取原始数据。

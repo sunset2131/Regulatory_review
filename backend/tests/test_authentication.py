@@ -95,6 +95,48 @@ class AuthenticationTests(unittest.TestCase):
             data["current_password"] = current
         return self.post(client, "password", data)
 
+    def test_independent_admins_have_equal_access_and_separate_passwords(self):
+        from scripts.manage_admin import activate
+
+        auth.initialize_admin(self.factory)
+        activate(self.factory, "admin", "FirstSecret", "FirstSecret")
+        self.assertEqual(self.login(self.client, "FirstSecret").status_code, 200)
+        auth.create_admin(self.factory, "second", "OtherSecret", "OtherSecret")
+        with self.assertRaises(auth.AuthError) as duplicate:
+            auth.create_admin(self.factory, "second", "NewSecret", "NewSecret")
+        self.assertEqual(duplicate.exception.code, "AUTH_ACCOUNT_EXISTS")
+        other = self.enterContext(TestClient(self.app, base_url="https://platform.example", client=("192.0.2.4", 5000)))
+        self.assertEqual(self.post(other, "login", {"username": "second", "password": "FirstSecret"}).status_code, 401)
+        login = self.post(other, "login", {"username": "second", "password": "OtherSecret"})
+        self.assertEqual(login.json(), {"state": "authenticated", "username": "second"})
+        for client, username in ((self.client, "admin"), (other, "second")):
+            self.assertEqual(client.get("/api/auth/session").json()["username"], username)
+            for path in ("systems", "settings", "material-templates/sample/download", "asset-ledger/table-catalog"):
+                self.assertEqual(client.get("/api/" + path).status_code, 200)
+            self.assertEqual(client.post("/api/asset-ledger/sync/1/B",
+                                         headers={"Origin": str(client.base_url).rstrip("/")}).status_code, 200)
+        self.assertEqual(self.change(other, "UpdatedSecret", "FirstSecret").status_code, 422)
+        self.assertEqual(self.change(other, "UpdatedSecret", "OtherSecret").json()["state"], "anonymous")
+        self.assertEqual(self.client.get("/api/systems").status_code, 200)
+        self.assertEqual(self.post(other, "login", {"username": "second", "password": "UpdatedSecret"}).status_code, 200)
+        auth.reset_admin(self.factory, "TemporarySecret", "TemporarySecret", username="second")
+        self.assertEqual(other.get("/api/systems").status_code, 401)
+        self.assertEqual(self.client.get("/api/systems").status_code, 200)
+        activate(self.factory, "TemporarySecret", "ReplacementSecret", "ReplacementSecret", username="second")
+        self.assertEqual(self.post(other, "login", {"username": "second", "password": "ReplacementSecret"}).status_code, 200)
+        self.assertEqual(self.post(other, "logout").json()["state"], "anonymous")
+        self.assertEqual(self.client.get("/api/systems").status_code, 200)
+        self.assertEqual(self.login(self.client, "FirstSecret").status_code, 200)
+
+    def test_create_admin_rejects_invalid_or_reserved_names_and_weak_passwords(self):
+        for username in ("", "admin", "a b", "BadName", "x" * 33, "a\x00b"):
+            with self.subTest(username=username), self.assertRaises(auth.AuthError):
+                auth.create_admin(self.factory, username, "StrongPass", "StrongPass")
+        with self.assertRaises(auth.AuthError):
+            auth.create_admin(self.factory, "second", "lowercase", "lowercase")
+        with self.factory() as db:
+            self.assertIsNone(db.execute(select(accounts)).first())
+
     def test_container_activation_only_changes_a_temporary_password(self):
         from scripts.manage_admin import activate
 
@@ -243,8 +285,9 @@ class AuthenticationTests(unittest.TestCase):
                 content = io.BytesIO()
                 with zipfile.ZipFile(content, "w") as archive:
                     archive.writestr("1.统一服务台/material.txt", "联系人：测试")
+                from directory_fixture import directory_selection
                 payload = {"task_type": "new_full", "file_name": "materials.zip", "file_size": len(content.getvalue()),
-                           "contacts": [{"name": "负责人", "email": "owner@example.com"}]}
+                           "contacts": directory_selection(self.factory)}
                 self.assertEqual(client.post(path, json=payload, headers=origin).status_code, 401)
                 self.assertEqual(self.login(client, "admin").status_code, 200)
                 self.assertEqual(client.post(path, json=payload, headers=origin).status_code, 403)

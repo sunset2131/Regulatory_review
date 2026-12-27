@@ -1,126 +1,152 @@
 <template>
-  <div class="card overflow-hidden">
+  <Card class="gap-0 py-0">
     <div class="flex flex-col gap-4 p-4 sm:p-5">
-      <button type="button" class="btn btn-ghost h-7 -ml-2 self-start px-2 text-xs" @click="$emit('back')">
-        <ArrowLeft :size="14" />
-        返回系统登记簿
-      </button>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <Button type="button" variant="ghost" size="sm" class="-ml-1" @click="$emit('back')">
+          <ArrowLeft data-icon="inline-start" aria-hidden="true" /> 返回{{ sourceLabel }}
+        </Button>
+        <nav v-if="position.current" aria-label="连续查看系统" class="flex max-w-full flex-wrap items-center gap-1.5 sm:gap-3">
+          <Button type="button" variant="outline" size="sm" :disabled="saving || editing || !position.previous" @click="$emit('step', position.previous)">
+            <ChevronLeft data-icon="inline-start" aria-hidden="true" /> 上一系统
+          </Button>
+          <span class="num text-xs text-[color:var(--color-muted)]" aria-live="polite">{{ position.current }} / {{ position.total }}</span>
+          <Button type="button" variant="outline" size="sm" :disabled="saving || editing || !position.next" @click="$emit('step', position.next)">
+            下一系统 <ChevronRight data-icon="inline-end" aria-hidden="true" />
+          </Button>
+        </nav>
+      </div>
+      <template v-if="unavailable">
+        <h1 class="min-w-0 break-words text-2xl font-bold tracking-tight">{{ system.display_name || system.system_name }}</h1>
+        <div v-if="resolving" role="status" aria-label="正在加载系统详情" class="space-y-3">
+          <Skeleton class="h-5 w-60 max-w-full" />
+          <Skeleton class="h-14 w-full" />
+        </div>
+      </template>
+      <template v-else>
+        <!-- 标题、元信息与审核结论 -->
+        <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <template v-if="editing">
+                <Input
+                  ref="aliasInput"
+                  v-model="aliasDraft"
+                  type="text"
+                  maxlength="255"
+                  placeholder="输入显示名称，留空恢复原名称"
+                  class="flex-1 sm:max-w-md"
+                  :disabled="saving"
+                  aria-label="系统显示别名"
+                  @compositionstart="composing = true"
+                  @compositionend="composing = false"
+                  @blur="composing = false"
+                  @keydown="aliasKey"
+                />
+                <Button type="button" size="icon-lg" title="保存别名" aria-label="保存别名" :disabled="saving" @click="commit"><Check data-icon="inline-start" /></Button>
+                <Button type="button" variant="outline" size="icon-lg" title="取消" aria-label="取消" :disabled="saving" @click="cancel"><X data-icon="inline-start" /></Button>
+              </template>
+              <template v-else>
+                <h1 class="min-w-0 break-words text-2xl font-bold tracking-tight text-[color:var(--color-ink)]">
+                  {{ system.display_name || system.system_name }}
+                </h1>
+                <Button type="button" variant="ghost" size="icon-sm" title="编辑展示别名" aria-label="编辑展示别名" @click="begin">
+                  <Pencil data-icon="inline-start" />
+                </Button>
+                <Badge v-if="domainLabel(system) !== '—'" variant="neutral">{{ domainLabel(system) }}</Badge>
+              </template>
+            </div>
 
-      <!-- 标题、元信息与审核结论 -->
-      <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
-        <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <template v-if="editing">
-              <input
-                ref="aliasInput"
-                v-model="aliasDraft"
-                type="text"
-                maxlength="255"
-                placeholder="输入显示名称，留空恢复原名称"
-                class="h-10 min-w-0 flex-1 rounded-[var(--radius-ctl)] border border-[color:var(--color-primary)] bg-white px-3 text-xl font-semibold outline-none sm:max-w-md"
-                :disabled="saving"
-                @keydown.enter.prevent="commit"
-                @keydown.esc.prevent="cancel"
-              >
-              <button type="button" class="btn btn-primary h-10 w-10 p-0" title="保存别名" @click="commit"><Check :size="16" /></button>
-              <button type="button" class="btn h-10 w-10 p-0" title="取消" @click="cancel"><X :size="16" /></button>
-            </template>
-            <template v-else>
-              <h1 class="truncate text-2xl font-bold tracking-tight text-[color:var(--color-ink)]">
-                {{ system.display_name || system.system_name }}
-              </h1>
-              <button type="button" class="btn btn-ghost h-8 w-8 p-0" title="编辑展示别名" aria-label="编辑展示别名" @click="begin">
-                <Pencil :size="15" />
-              </button>
-              <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ domainLabel(system) }}</span>
-            </template>
+            <p class="mt-2 text-sm text-[color:var(--color-muted)]">
+              <span class="font-medium text-[color:var(--color-ink-soft)]">{{ aggregate ? '全部域最新结果' : run ? reviewDomainLabel(run.review_domain || run.domain) + ' · 第 ' + run.run_no + ' 轮' + (isLatest ? '（最新）' : '（历史）') : '当前轮次' }}</span>
+              <span class="mx-1">·</span> 最近审核 {{ formatDate(system.latest_review_at) }} · 累计 {{ system.run_count ?? runs.length }} 轮
+            </p>
+            <p v-if="aliasError" role="alert" class="mt-1 text-sm text-[color:var(--color-bad)]">{{ aliasError }}</p>
           </div>
 
-          <p class="mt-2 text-sm text-[color:var(--color-muted)]">
-            最近审核 {{ formatDate(system.latest_review_at) }} · 累计 {{ system.run_count ?? runs.length }} 轮
-          </p>
-          <p v-if="aliasError" class="mt-1 text-sm text-[color:var(--color-bad)]">{{ aliasError }}</p>
+          <!-- 审核结论胶囊：聚合模式看整体结论，单轮模式看该轮结论 -->
+          <Badge v-if="sealStatus" :variant="sealStatus === 'passed' ? 'ok' : 'bad'"
+            class="h-7.5 px-3 font-semibold"
+            :class="sealStatus === 'passed' ? 'border-[var(--color-ok-border)]' : 'border-[var(--color-bad-border)]'">
+            <component :is="sealStatus === 'passed' ? CircleCheck : TriangleAlert" data-icon="inline-start" aria-hidden="true" />
+            {{ sealStatus === 'passed' ? '审核通过' : '审核未通过' }}
+          </Badge>
         </div>
 
-        <!-- 审核结论胶囊：聚合模式看整体结论，单轮模式看该轮结论 -->
-        <span
-          v-if="sealStatus"
-          class="badge h-7.5 px-3 text-xs font-semibold shadow-2xs"
-          :class="sealStatus === 'passed'
-            ? 'border border-emerald-300/80 bg-emerald-50/90 text-emerald-700'
-            : 'border border-rose-300/80 bg-rose-50/90 text-rose-700'"
-        >
-          <component :is="sealStatus === 'passed' ? CircleCheck : TriangleAlert" :size="14" :stroke-width="2.4" />
-          {{ sealStatus === 'passed' ? '审核通过' : '审核未通过' }}
-        </span>
-      </div>
+        <!-- 指标与操作按钮同一行；没有轮次时只保留操作入口 -->
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-4 border-t border-slate-200/70 pt-4">
+          <dl v-if="metrics" class="flex flex-wrap items-center gap-x-8 gap-y-3">
+            <div>
+              <dt class="text-xs text-slate-400 font-medium">{{ aggregate ? '整体均分' : '本轮均分' }}</dt>
+              <dd class="num mt-1 text-2xl font-bold leading-none text-slate-900">{{ formatScore(metrics.score) }} <span class="text-xs font-normal text-slate-400">分</span></dd>
+            </div>
+            <div>
+              <dt class="text-xs text-slate-400 font-medium">通过 / 未通过</dt>
+              <dd class="num mt-1 text-xl font-bold leading-none text-slate-900 flex items-center gap-1.5">
+                <span class="text-emerald-700">{{ metrics.passed }}</span>
+                <span class="text-slate-300">/</span>
+                <span class="text-rose-700">{{ metrics.failed }}</span>
+              </dd>
+            </div>
+            <div>
+              <dt class="text-xs text-slate-400 font-medium">材料覆盖</dt>
+              <dd class="num mt-1 text-xl font-bold leading-none text-slate-900">{{ formatPercent(metrics.coverage) }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-slate-400 font-medium">{{ metrics.extraLabel }}</dt>
+              <dd class="mt-1 text-sm font-semibold leading-none text-slate-700">{{ metrics.extraText }}</dd>
+            </div>
+          </dl>
+          <p v-else class="text-sm text-[color:var(--color-muted)]">{{ aggregate ? '该系统还没有审核轮次。' : '该轮还没有可展示的指标。' }}</p>
 
-      <!-- 指标与操作按钮同一行；没有轮次时只保留操作入口 -->
-      <div class="flex flex-wrap items-center gap-x-6 gap-y-4 border-t border-slate-200/70 pt-4">
-        <dl v-if="metrics" class="flex flex-wrap items-center gap-x-8 gap-y-3">
-          <div>
-            <dt class="text-xs text-slate-400 font-medium">{{ aggregate ? '整体均分' : '本轮均分' }}</dt>
-            <dd class="num mt-1 text-2xl font-bold leading-none text-slate-900">{{ formatScore(metrics.score) }} <span class="text-xs font-normal text-slate-400">分</span></dd>
+          <div class="ml-auto flex flex-wrap gap-2">
+            <Button
+              v-if="showRecheck"
+              type="button"
+              :disabled="busy || scopedActionDisabled"
+              :title="scopedActionTitle"
+              @click="$emit('recheck')"
+            >
+              <RotateCcw data-icon="inline-start" /> 复审未通过项
+            </Button>
+            <Button type="button" variant="outline" :disabled="busy || fullReviewDisabled" :title="fullReviewTitle" @click="$emit('full-review')">
+              <RefreshCw data-icon="inline-start" /> 重新完整审核
+            </Button>
+            <Button
+              v-if="showRecheck"
+              type="button"
+              variant="destructive"
+              :disabled="busy || manualPassDisabled"
+              :title="manualPassTitle"
+              @click="$emit('manual-pass')"
+            >
+              <ShieldCheck data-icon="inline-start" /> 人工确认通过
+            </Button>
           </div>
-          <div>
-            <dt class="text-xs text-slate-400 font-medium">通过 / 未通过</dt>
-            <dd class="num mt-1 text-xl font-bold leading-none text-slate-900 flex items-center gap-1.5">
-              <span class="text-emerald-700">{{ metrics.passed }}</span>
-              <span class="text-slate-300">/</span>
-              <span class="text-rose-700">{{ metrics.failed }}</span>
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs text-slate-400 font-medium">材料覆盖</dt>
-            <dd class="num mt-1 text-xl font-bold leading-none text-slate-900">{{ formatPercent(metrics.coverage) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-slate-400 font-medium">{{ metrics.extraLabel }}</dt>
-            <dd class="mt-1 text-sm font-semibold leading-none text-slate-700">{{ metrics.extraText }}</dd>
-          </div>
-        </dl>
-        <p v-else class="text-sm text-[color:var(--color-muted)]">{{ aggregate ? '该系统还没有审核轮次。' : '该轮还没有可展示的指标。' }}</p>
-
-        <div class="ml-auto flex flex-wrap gap-2">
-          <button
-            v-if="showRecheck"
-            type="button"
-            class="btn btn-primary"
-            :disabled="busy || scopedActionDisabled"
-            :title="scopedActionTitle"
-            @click="$emit('recheck')"
-          >
-            <RotateCcw :size="15" /> 复审未通过项
-          </button>
-          <button type="button" class="btn" :disabled="busy || fullReviewDisabled" :title="fullReviewTitle" @click="$emit('full-review')">
-            <RefreshCw :size="15" /> 重新完整审核
-          </button>
-          <button
-            v-if="showRecheck"
-            type="button"
-            class="btn btn-danger"
-            :disabled="busy || manualPassDisabled"
-            :title="manualPassTitle"
-            @click="$emit('manual-pass')"
-          >
-            <ShieldCheck :size="15" /> 人工确认通过
-          </button>
         </div>
-      </div>
+      </template>
     </div>
-  </div>
+  </Card>
 </template>
 
 <script setup>
+import { Skeleton } from '@/components/ui/skeleton'
+import { Badge } from '@/components/ui/badge'
+import { Card } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { computed, nextTick, ref } from 'vue'
 import {
-  ArrowLeft, Check, CircleCheck, Pencil, RefreshCw, RotateCcw, ShieldCheck, TriangleAlert, X,
+  ArrowLeft, Check, ChevronLeft, ChevronRight, CircleCheck, Pencil, RefreshCw, RotateCcw, ShieldCheck, TriangleAlert, X,
 } from 'lucide-vue-next'
 import {
   domainLabel, formatDate, formatPercent, formatScore, overallCoverage, overallScore, reviewDomainLabel, reviewTypeText,
 } from '../../lib/format'
 
 const props = defineProps({
+  unavailable: Boolean,
+  resolving: Boolean,
+  sourceLabel: { type: String, default: '系统登记簿' },
+  position: { type: Object, default: () => ({}) },
   system: { type: Object, required: true },
   run: { type: Object, default: null },
   runs: { type: Array, default: () => [] },
@@ -132,13 +158,14 @@ const props = defineProps({
   saveAlias: { type: Function, required: true },
 })
 
-defineEmits(['back', 'manual-pass', 'full-review', 'recheck'])
+defineEmits(['back', 'step', 'manual-pass', 'full-review', 'recheck'])
 
 const editing = ref(false)
 const aliasDraft = ref('')
 const aliasInput = ref(null)
 const aliasError = ref('')
 const saving = ref(false)
+const composing = ref(false)
 
 const sealStatus = computed(() => (props.aggregate
   ? props.summary?.status || props.system.overall_status
@@ -164,8 +191,8 @@ const metrics = computed(() => {
     if (!run) return null
     return {
       score: run.average_score,
-      passed: run.passed ?? 0,
-      failed: run.failed ?? 0,
+      passed: run.passed ?? '—',
+      failed: run.failed ?? '—',
       coverage: run.coverage_rate,
       extraLabel: '审核类型',
       extraText: reviewTypeText(run.review_type),
@@ -174,12 +201,13 @@ const metrics = computed(() => {
   const summary = props.summary
   const system = props.system || {}
   return {
-    score: summary?.average_score ?? overallScore(system),
-    passed: summary?.passed ?? system.overall_passed ?? 0,
-    failed: summary?.failed ?? system.overall_failed ?? 0,
+    score: summary ? summary.average_score : (system.review_domains?.length > 1 ? system.overall_score : overallScore(system)),
+    passed: summary?.passed ?? system.overall_passed ?? '—',
+    failed: summary?.failed ?? system.overall_failed ?? '—',
     coverage: summary?.coverage_rate ?? overallCoverage(system),
     extraLabel: '材料域',
-    extraText: summary ? `${(summary.domains || []).length} 个` : '—',
+    extraText: (summary?.domains || system.review_domains)?.length
+      ? `${(summary?.domains || system.review_domains).length} 个` : '—',
   }
 })
 
@@ -217,13 +245,23 @@ async function begin() {
   aliasInput.value?.select()
 }
 
+function aliasKey(event) {
+  if (event.isComposing || event.keyCode === 229 || composing.value || saving.value) return
+  if (event.key !== 'Enter' && event.key !== 'Escape') return
+  event.preventDefault()
+  if (event.key === 'Enter') void commit()
+  else cancel()
+}
+
 function cancel() {
+  if (saving.value) return
   editing.value = false
   aliasDraft.value = ''
   aliasError.value = ''
 }
 
 async function commit() {
+  if (saving.value || composing.value || !editing.value) return
   const alias = aliasDraft.value.trim()
   if (alias.length > 255) {
     aliasError.value = '别名不能超过 255 个字符。'

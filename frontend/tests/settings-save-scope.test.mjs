@@ -156,7 +156,7 @@ axios.defaults.adapter = async (config) => {
     data = payload()
   } else if (method === 'post' && url === '/settings/groups/document_tools/test') {
     assert.equal(body.probe, 'document_service', 'the document probe must use probe=document_service')
-    assert.equal(body.mode, 'draft', 'the draft probe must use draft mode')
+    assert.ok(['draft', 'saved'].includes(body.mode))
     assertVersions(body, state.document)
     data = { status: 'ok', message: '就绪检查与合成 DOCX 解析通过。' }
   } else {
@@ -271,9 +271,17 @@ await documentSettings.test('draft', '', { probe: DOCUMENT_SERVICE_PROBE, fields
 assert.equal(documentSettings.testError.value, null, 'the service draft probe should succeed')
 const probe = requests.filter((item) => item.method === 'post').at(-1)
 assert.equal(probe.body.probe, 'document_service', 'the probe uses the document-service probe')
+assert.equal(probe.body.mode, 'draft', 'the draft probe must use draft mode')
 assert.deepEqual(Object.keys(probe.body.changes), ['DOCUMENT_SERVICE_URL'], 'the probe carries only the service URL')
 assert.equal(probe.body.changes.DOCUMENT_SERVICE_URL.value, 'https://docs-new.internal/document/', 'the probe carries the new URL')
 assert.equal(probe.body.changes.ZIP_FILENAME_ENCODING, undefined, 'the probe must never carry ZIP settings')
+
+await documentSettings.test('saved', '', { probe: DOCUMENT_SERVICE_PROBE })
+const savedProbe = requests.filter(item => item.method === 'post').at(-1)
+assert.equal(savedProbe.body.mode, 'saved')
+assert.deepEqual(savedProbe.body.changes, {})
+assertVersions(savedProbe.body, state.document)
+assert.equal(documentSettings.drafts.value.DOCUMENT_SERVICE_URL.value, 'https://docs-new.internal/document/')
 
 scope.stop()
 console.log('settings save scope: document pair, review ZIP save/restore and draft isolation passed')

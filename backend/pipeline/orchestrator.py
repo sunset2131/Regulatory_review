@@ -221,7 +221,9 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
         raise
     review_domain = domain_info.get("review_domain") or domain_info["domain"]
     domain = rule_family(review_domain)
+    progress("extracting_workbooks", current_file=None)
     workbooks = extract_workbooks(zip_bytes, review_domain, new_review=True)
+    progress("detecting_domain")
     if requested_domain is None and domain == "BM":
         workbook_domain = inferred_domain(workbooks.get("assets", {}))
         if workbook_domain in {"B", "M"}:

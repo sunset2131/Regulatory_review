@@ -1,11 +1,11 @@
 <template>
-  <section class="min-h-0 flex-1 overflow-auto bg-white" aria-label="复审材料对比" :aria-busy="loading">
+  <section ref="pane" tabindex="0" class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain bg-white" aria-label="复审材料对比" :aria-busy="loading">
     <p v-if="loading" class="p-6 text-sm text-slate-500" role="status">正在核对复审与基准材料…</p>
     <div v-else-if="failure" class="m-4 rounded-lg bg-amber-50 p-4 text-sm text-amber-950" role="alert">
       <p>{{ failure }}</p>
-      <button v-if="retry" type="button" class="btn btn-soft mt-3 text-xs" :disabled="wait > 0" @click="load">
+      <Button v-if="retry" type="button" variant="secondary" class="mt-3" :disabled="wait> 0" @click="load">
         {{ wait > 0 ? wait + ' 秒后可重试' : '重试对比' }}
-      </button>
+      </Button>
     </div>
     <template v-else-if="result">
       <div class="border-b border-slate-200 px-4 py-4">
@@ -17,14 +17,14 @@
         </p>
         <template v-if="result.before">
           <div class="mt-3 flex flex-wrap gap-2">
-            <button type="button" class="btn btn-soft text-xs" @click="download('before', result.previous_run_no)">下载基准 Markdown</button>
-            <button type="button" class="btn btn-soft text-xs" @click="download('after', result.current_run_no)">下载本轮 Markdown</button>
+            <Button type="button" variant="secondary" @click="download('before', result.previous_run_no)">下载基准 Markdown</Button>
+            <Button type="button" variant="secondary" @click="download('after', result.current_run_no)">下载本轮 Markdown</Button>
           </div>
           <p class="mt-3 text-xs leading-5 text-slate-500">仅比较生成的 Markdown。请结合原件核对图表、签章和整改情况。</p>
-          <p v-if="result.before.warnings.length || result.after.warnings.length" class="mt-1 text-xs text-amber-800">部分内容可能未能提取。</p>
+          <p v-if="result.before.warnings?.length || result.after.warnings?.length" class="mt-1 text-xs text-amber-800">部分内容可能未能提取。</p>
         </template>
       </div>
-      <div v-if="result.status === 'changed'" class="p-3 text-xs">
+      <div v-if="result.status === 'changed'" class="p-3 text-sm">
         <p class="mb-3 leading-5 text-slate-600">左列为基准行号，右列为本轮行号。− 表示删去，+ 表示新增。仅显示变更附近的正文。</p>
         <p v-if="result.coarse" class="mb-2 text-amber-800">变化范围较大，按整段展示，段内可能包含未变化的行。</p>
         <p v-if="result.limited" class="mb-2 text-amber-800">内容较长，已省略部分差异。请下载两份副本核对。</p>
@@ -40,12 +40,15 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { Button } from '@/components/ui/button'
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { fetchSourceComparison } from '../../api'
 import { readErrorInfo, saveBlob } from '../../lib/format'
 import { downloadName } from '../../lib/evidenceMarkdown'
+import { captureReading, restoreReading } from '../../lib/readerPositions'
 
-const props = defineProps({ runId: [Number, String], itemId: [Number, String], row: Object })
+const props = defineProps({ runId: [Number, String], itemId: [Number, String], row: Object, position: Object })
+const pane = ref(null)
 const messages = {
   inherited: '沿用基准材料', identical: '重复提交，文件内容一致', no_baseline: '基准缺少同路径材料',
   same_text: '文件有变化，阅读正文相同', changed: '内容变化待核',
@@ -61,9 +64,17 @@ const retry = ref(false)
 const wait = ref(0)
 const controller = new AbortController()
 let timer
+function validComparison(data) {
+  if (!Object.hasOwn(messages, data.status)) return false
+  if (!['same_text', 'changed'].includes(data.status)) return !data.before && !data.after
+  const paired = [data.before, data.after].every(side => typeof side?.markdown === 'string' && side.markdown.trim())
+  return paired && (data.status !== 'changed' || Array.isArray(data.lines))
+}
+
 async function load() {
   if (loading.value || wait.value) return
   loading.value = true
+  result.value = null
   failure.value = ''
   retry.value = false
   const { runId, itemId, row } = props
@@ -72,7 +83,7 @@ async function load() {
     if (controller.signal.aborted) return
     if (String(data?.run_id) !== String(runId) || String(data?.item_id) !== String(itemId)
         || data?.evidence_id !== row.id || !data.evidence_run_id || data.evidence_run_id !== row.evidence_run_id
-        || !Object.hasOwn(messages, data.status)) {
+        || !validComparison(data)) {
       failure.value = '无法核对对比结果与证据来源，请刷新报告。'
       return
     }
@@ -89,6 +100,7 @@ async function load() {
     }
   } finally {
     loading.value = false
+    if (result.value) await nextTick(() => restoreReading(pane.value, props.position))
   }
 }
 function download(side, round) {
@@ -97,6 +109,7 @@ function download(side, round) {
 }
 onMounted(load)
 onBeforeUnmount(() => {
+  if (result.value && pane.value) Object.assign(props.position, captureReading(pane.value))
   controller.abort()
   clearInterval(timer)
   result.value = null

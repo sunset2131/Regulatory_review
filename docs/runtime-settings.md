@@ -72,7 +72,7 @@ Windows 默认读取项目根目录的 `.env`。Linux Compose 将后端的 `PLAT
 
 ## 服务器升级
 
-1. 停服并备份 PostgreSQL、项目根目录 `.env` 及现有前端构建。发布文件包含最新迁移（当前为 `20261212_03`，移除检索缓存和台账投影队列。历史迁移中，`20261212_01` 为资产索引租约新增 `asset_indexes.lease_timeout_seconds` 列；`20261212_02` 将网页 ZIP 编码覆盖从 `document_tools` 移入 `review`，并清除已废弃的本机转换字段）。便携 Python 需要 `cryptography`，可用 `.\localinstall\runtime\python\python.exe -c "import cryptography"` 验证。Linux 容器部署的升级与首次初始化命令见 [deploy/README.md](../deploy/README.md)。
+1. 停服并备份 PostgreSQL、项目根目录 `.env` 及现有前端构建。发布文件包含最新迁移（当前为 `20261227_02`，新增负责人关联和通知版本。升级后按[负责人名单升级核对](../deploy/operations.md#负责人名单升级核对)操作。`20261227_01` 新增审核人工确认记录表，旧轮次无须补写。表中已有记录时迁移会拒绝降级，以免丢失确认依据。`20261223_01` 支持同权限管理员独立登录。`20261212_03` 移除检索缓存和台账投影队列。历史迁移中，`20261212_01` 为资产索引租约新增 `asset_indexes.lease_timeout_seconds` 列；`20261212_02` 将网页 ZIP 编码覆盖从 `document_tools` 移入 `review`，并清除已废弃的本机转换字段）。便携 Python 需要 `cryptography`，可用 `.\localinstall\runtime\python\python.exe -c "import cryptography"` 验证。Linux 容器部署的升级与首次初始化命令见 [deploy/README.md](../deploy/README.md)。
 2. 覆盖应用文件和完整前端构建。在服务器项目根目录 `.env` 中设置安全随机生成的 32 字节 URL-safe Base64 `SETTINGS_ENCRYPTION_KEY`；也可以配置为后端进程环境变量，进程环境变量优先。该密钥在程序启动时读取，修改后必须重启后端。妥善备份并长期保留，变更密钥会导致 PostgreSQL 中已有的加密凭证无法解密。缺少密钥时页面不能保存新的 PostgreSQL 凭证覆盖。
 3. 在项目根目录执行 `.\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_database.py upgrade` 和 `check`，成功后执行 `.\project.bat --start`。
 4. 打开 `/settings`，测试现有 AI 和 SMTP。测试邮件须显式填写允许的测试收件地址。设置页面可通过内网 HTTP 或 HTTPS 访问；凭证操作仍要求管理员登录、请求来自允许的内网网段并通过同源校验。
@@ -100,6 +100,10 @@ Windows 默认读取项目根目录的 `.env`。Linux Compose 将后端的 `PLAT
 | `POST /api/settings/reload-env` | 传 `{}` 重载配置。无效文件使用上次成功值，并返回可展示的原因。 |
 | `POST /api/settings/groups/{group}/test` | 指定 `mode` 为 `saved` 或 `draft`，草稿测试可带 `changes`。`recipient` 仅用于显式测试邮件。`document_tools` 组仅接受 `probe:"document_service"` 的文档服务探针，见上文「通用文档解析服务配置」。 |
 | `GET /api/settings/history` | 支持 `group`、`offset`、`limit` 查询，返回 `items` 和 `total`。历史不包含凭证明文。 |
+
+连接测试与测试邮件使用页面当前读取的 `group_version`、`effective_version`、`file_version`，同时核对配置组、实际生效值和文件版本。服务端在同一把锁内核对版本和生成待测快照。任一版本冲突时返回 409，拒绝向已变更的地址发起请求。页面保留草稿，提示重新读取并核对，再由用户主动重试。测试结果区分已保存配置和草稿，记录测试时间，相关字段变化后结果失效。
+
+文档服务的草稿测试必须提供完整版本。为兼容旧客户端，AI 和 SMTP 测试、文档服务的已保存配置测试均允许省略整组版本，但无法判断旧页面的配置是否已经过期。只要携带其中一个版本就核对全部三个版本。
 
 内部资产检索及其后台任务已移除，旧检索开关和设置覆盖不再读取。正式台账、修改历史、信息提取、检查项材料和外部助手的授权接口保持独立。
 

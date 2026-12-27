@@ -754,17 +754,26 @@ class LedgerPostgreSQLTests(unittest.TestCase):
             self.assertEqual(db.execute(text("SELECT count(*) FROM asset.asset_middlewares WHERE system_id=:id AND record_status='active'"), {"id": self.system.id}).scalar_one(), 1)
 
     def test_manual_force_pass_enqueues_ledger_sync(self):
-        from services.force_pass_service import force_pass_system
+        from services.force_pass_service import ForcePassError, force_pass_system
         with self.Session() as db:
             base = ReviewRun(system_id=self.system.id, run_no=1, domain_run_no=1, review_type="full", status="failed", result_message="测试", domain="B", review_domain="B", system_name="材料原始名", merged_report_json=json.dumps({"summary": {"total": 1, "passed": 0, "failed": 1, "average_score": 30}, "check_results": [{"item_name": "台账测试", "pass": False, "score": 30}]}), raw_report_json="{}")
             db.add(base)
             db.flush()
             self.system.latest_run_id = base.id
             db.commit()
-            result = force_pass_system(db, self.system.id, "B")
+            with self.assertRaises(ForcePassError) as stale:
+                force_pass_system(db, self.system.id, "B", base.id + 1, username="reviewer")
+            self.assertEqual(stale.exception.status_code, 409)
+            jobs = text("SELECT count(*) FROM asset.asset_ledger_sync_jobs WHERE system_id=:system")
+            self.assertEqual(db.scalar(jobs, {"system": self.system.id}), 0)
+            result = force_pass_system(db, self.system.id, "B", base.id, username="reviewer")
             new_run_id = result["run"]["id"]
             queued = db.execute(text("SELECT status FROM asset.asset_ledger_sync_jobs WHERE run_id=:run"), {"run": new_run_id}).scalar_one()
             self.assertEqual(queued, "pending")
+            with self.assertRaises(ForcePassError) as duplicate:
+                force_pass_system(db, self.system.id, "B", base.id, username="reviewer")
+            self.assertEqual(duplicate.exception.status_code, 409)
+            self.assertEqual(db.scalar(jobs, {"system": self.system.id}), 1)
 
     def test_untrusted_role_cannot_spoof_import_source(self):
         from sqlalchemy import create_engine

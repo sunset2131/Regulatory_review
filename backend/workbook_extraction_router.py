@@ -34,7 +34,7 @@ from services.topology_image import TOPOLOGY_SHEET, _xml
 from services.workbook_extraction_service import (
     MAX_MEMBER_BYTES, MAX_MEMBERS, MAX_TOTAL_BYTES, MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_CELLS,
     TEMPLATES, workbook_candidates,
-    WorkbookRowPage, enqueue_summary_retry, extraction_summary, list_run_extractions, read_topology_picture, row_matches_search,
+    WorkbookRowPage, enqueue_summary_retry, extraction_summary, list_run_extractions, read_topology_picture,
 )
 from services.request_runtime import run_heavy
 
@@ -78,21 +78,54 @@ async def download_extractions(system_id: int, run_id: int | None = Query(None, 
     return await run_heavy(_download_snapshot, system_id, run_id, "extractions", review_domain)
 
 
-def _extraction_response(system_id, run_id, mode="full", workbook_type=None, sheet_name=None, offset=0, limit=100, query="", review_domain=None, source_review_domain=None, header_view="original"):
+def _sheet_page(db, result, kind, name, page):
+    workbook = result["workbooks"].get(kind)
+    sheet = next((sheet for sheet in (workbook or {}).get("sheets", []) if sheet["name"] == name), None)
+    if sheet is None:
+        raise HTTPException(404, detail={"code": "EXTRACTION_SHEET_NOT_FOUND", "message": "工作簿或工作表不存在。"})
+    rows = sheet.get("rows", [])
+    headers = sheet.get("headers", [])
+    if "filtered_row_count" not in sheet:
+        # In merged mode the same selector is already applied to each domain before aligning row values.
+        page.map_columns(sheet, result["review_domain"], range(len(headers)))
+        rows = page.select(rows, result["review_domain"], None, headers)
+    payload = {key: value for key, value in result.items() if key != "workbooks"}
+    payload.update(workbook_type=kind, sheet_name=name, headers=headers, row_count=page.row_count,
+                   total=page.total, offset=page.offset, limit=page.limit, rows=rows,
+                   source_review_domain=page.source_domain or "all")
+    if sheet.get("headers_projected"):
+        payload["headers_projected"] = True
+    if page.exclude_samples:
+        payload["sample_count"] = page.sample_count
+    if page.include_source:
+        payload["row_sources"] = page.source_details(db, result, kind, len(headers))
+    return payload
+
+
+def _extraction_response(
+    system_id, run_id, mode="full", workbook_type=None, sheet_name=None, offset=0, limit=100, query="",
+    review_domain=None, source_review_domain=None, header_view="original", exclude_samples=False, include_source=False,
+    exclude_sequence_from_search=False,
+):
     source_domain = normalize_review_domain_filter(source_review_domain)
     search = query.strip().casefold()
     try:
         with SessionLocal() as db:
             if mode in {"summary", "rows", "metadata"}:
                 sheet_filter = (lambda _kind, sheet: sheet.get("name") == sheet_name) if mode == "rows" else None
-                row_page = WorkbookRowPage(offset, limit, search, source_domain) if mode == "rows" else None
+                row_page = WorkbookRowPage(
+                    offset, limit, search, source_domain, exclude_samples=exclude_samples, include_source=include_source,
+                    exclude_sequence_from_search=exclude_sequence_from_search,
+                ) if mode == "rows" else None
                 result = list_run_extractions(db, system_id, run_id, summary_only=mode == "summary",
                                               metadata_only=mode == "metadata", workbook_type=workbook_type,
                                               review_domain=review_domain, header_view=header_view,
                                               header_sheet_name=sheet_name, sheet_filter=sheet_filter, row_page=row_page)
+                if row_page and result and not result.get("not_found"):
+                    result = _sheet_page(db, result, workbook_type, sheet_name, row_page)
             else:
                 result = list_run_extractions(db, system_id, run_id, review_domain=review_domain)
-    except ReviewDomainError:
+    except (ReviewDomainError, HTTPException):
         raise
     except Exception:
         logger.exception("读取标准清单提取结果失败: system_id=%s run_id=%s", system_id, run_id)
@@ -120,21 +153,6 @@ def _extraction_response(system_id, run_id, mode="full", workbook_type=None, she
             ]
     elif mode == "summary":
         result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "summary": extraction_summary(result)}
-    elif mode == "rows":
-        workbook = result["workbooks"].get(workbook_type)
-        sheet = next((sheet for sheet in (workbook or {}).get("sheets", []) if sheet["name"] == sheet_name), None)
-        if sheet is None:
-            raise HTTPException(404, detail={"code": "EXTRACTION_SHEET_NOT_FOUND", "message": "工作簿或工作表不存在。"})
-        rows = sheet.get("rows", [])
-        if "filtered_row_count" in sheet:
-            row_count, total, page_rows = sheet["row_count"], sheet["filtered_row_count"], rows
-        else:
-            scoped_rows = [row for row in rows if (row.get("source_review_domain") or result["review_domain"]) == source_domain] if source_domain not in (None, "all") else rows
-            matches = [row for row in scoped_rows if row_matches_search(row, search)] if search else scoped_rows
-            row_count, total, page_rows = len(rows), len(matches), matches[offset:offset + limit]
-        result = {"system_id": result["system_id"], "review_run_id": result["review_run_id"], "run_no": result["run_no"], "workbook_type": workbook_type, "sheet_name": sheet_name, "headers": sheet.get("headers", []), "row_count": row_count, "total": total, "offset": offset, "limit": limit, "source_review_domain": source_domain or "all", "rows": page_rows}
-        if sheet.get("headers_projected"):
-            result["headers_projected"] = True
     if mode == "full":
         result["summary"] = extraction_summary(result)
     result.update(category)
@@ -152,8 +170,18 @@ async def get_extraction_metadata(system_id: int, run_id: int | None = Query(Non
 
 
 @router.get("/systems/{system_id}/extractions/rows")
-async def get_extraction_rows(system_id: int, workbook_type: str = Query(..., pattern="^(interfaces|assets|k8s|devices|accounts)$"), sheet_name: str = Query(..., min_length=1, max_length=200), run_id: int | None = Query(None, ge=1), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), q: str = Query("", max_length=200), review_domain: str | None = Query(None), source_review_domain: str | None = Query(None), header_view: HeaderView = "original"):
-    return await run_heavy(_extraction_response, system_id, run_id, "rows", workbook_type, sheet_name, offset, limit, q, review_domain, source_review_domain, header_view)
+async def get_extraction_rows(
+    system_id: int, workbook_type: str = Query(..., pattern="^(interfaces|assets|k8s|devices|accounts)$"),
+    sheet_name: str = Query(..., min_length=1, max_length=200), run_id: int | None = Query(None, ge=1),
+    offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), q: str = Query("", max_length=200),
+    review_domain: str | None = Query(None), source_review_domain: str | None = Query(None),
+    header_view: HeaderView = "original", exclude_samples: bool = False, include_source: bool = False,
+    exclude_sequence_from_search: bool = False,
+):
+    """内部工作表。示例排除在搜索和分页前按整张表计算。来源列为原始 Excel 列字母或 null。"""
+    return await run_heavy(_extraction_response, system_id, run_id, "rows", workbook_type, sheet_name, offset, limit,
+                           q, review_domain, source_review_domain, header_view, exclude_samples, include_source,
+                           exclude_sequence_from_search)
 
 
 def _source_snapshot(db, system_id, run_id, kind):

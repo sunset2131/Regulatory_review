@@ -1,4 +1,4 @@
-"""Initialize, activate or reset the platform's single administrator."""
+"""Provision and maintain platform administrators on the server."""
 import argparse
 from getpass import GetPassWarning, getpass
 from pathlib import Path
@@ -13,10 +13,10 @@ from services import authentication
 from services.authentication import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, AuthError, initialize_admin, reset_admin
 
 
-def activate(session_factory, current, password, confirmation):
+def activate(session_factory, current, password, confirmation, *, username=authentication.ADMIN):
     """Complete a local first login without exposing an HTTP bootstrap endpoint."""
     session, _, _ = authentication.login(
-        session_factory, authentication.ADMIN, current, local=True, previous=None,
+        session_factory, username, current, local=True, previous=None,
     )
     try:
         if not session.limited:
@@ -31,8 +31,14 @@ def activate(session_factory, current, password, confirmation):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "activate", "reset"))
+    parser.add_argument("action", choices=("init", "activate", "reset", "create"))
+    parser.add_argument("--username", help="管理员账号，activate 和 reset 默认操作 admin")
     args = parser.parse_args()
+    if args.action == "create" and not args.username:
+        parser.error("create 必须指定 --username")
+    if args.action == "init" and args.username is not None:
+        parser.error("init 仅初始化默认 admin 账号")
+    username = authentication.ADMIN if args.username is None else args.username
     try:
         require_current_schema(engine)
         if args.action == "init":
@@ -48,8 +54,15 @@ def main():
                     f"输入新密码（{MIN_PASSWORD_LENGTH} 至 {MAX_PASSWORD_LENGTH} 个字符，含大小写英文字母）："
                 )
                 confirmation = getpass("再次输入新密码：")
-            activate(SessionLocal, current, password, confirmation)
+            activate(SessionLocal, current, password, confirmation, username=username)
             print("首次改密成功，请使用新密码在网页登录。")
+        elif args.action == "create":
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", GetPassWarning)
+                password = getpass("输入独立登录密码（8 至 128 个字符，含大小写英文字母）：")
+                confirmation = getpass("再次输入登录密码：")
+            authentication.create_admin(SessionLocal, username, password, confirmation)
+            print("管理员已创建，可使用该账号和独立密码登录。")
         else:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", GetPassWarning)
@@ -57,8 +70,8 @@ def main():
                     f"输入临时密码（{MIN_PASSWORD_LENGTH} 至 {MAX_PASSWORD_LENGTH} 个字符，含大小写英文字母）："
                 )
                 confirmation = getpass("再次输入临时密码：")
-            reset_admin(SessionLocal, password, confirmation)
-            print("密码已重置，所有旧会话已撤销。请在服务器本机登录并改密。")
+            reset_admin(SessionLocal, password, confirmation, username=username)
+            print("密码已重置，该账号的旧会话已撤销。请在服务器本机登录并改密。")
     except (EOFError, GetPassWarning, KeyboardInterrupt):
         print("请使用支持隐式输入的交互式终端。", file=sys.stderr)
         return 1

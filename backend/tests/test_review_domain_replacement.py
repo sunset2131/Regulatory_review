@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 import review_task_router as api
 from db import handover_models as mail
-from db.models import AssetConversation, AssetQuestion, Base, ReviewItem, ReviewMilestoneSummary, ReviewRun, ReviewTask, ReviewUpload, System, SystemContact, WorkbookExtraction
+from db.models import AssetConversation, AssetQuestion, Base, ReviewItem, ReviewManualConfirmation, ReviewMilestoneSummary, ReviewRun, ReviewTask, ReviewUpload, System, SystemContact, WorkbookExtraction
 from db.schema import upgrade_schema
 from pipeline.orchestrator import load_rules
 from services.asset_ledger.registry import TABLES
@@ -93,6 +93,68 @@ class ReplacementCases:
             run_review_task(self.Session, task_id, pipeline_runner=pipeline or (lambda *_args, **_kwargs: full_report(target, passed)))
         with self.Session() as db:
             return db.get(ReviewTask, task_id)
+
+    def preview(self, system_id, base, source="M", target="B", status=200):
+        app = FastAPI()
+        app.include_router(api.router, prefix="/api")
+        params = {"source_review_domain": source, "target_review_domain": target, "source_base_run_id": base}
+        with patch.object(api, "SessionLocal", self.Session), TestClient(app) as client:
+            response = client.get(f"/api/systems/{system_id}/domain-replacement/preview", params=params)
+        self.assertEqual(response.status_code, status, response.text)
+        if status == 200:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        return response.json()
+
+    def test_preview_counts_owned_records_without_exposing_data_or_changing_rows(self):
+        system_id, old = self.create_system()
+        with self.Session() as db:
+            db.add(ReviewManualConfirmation(review_run_id=old["M"], username="test_operator", reason="人工说明"))
+            db.add(WorkbookExtraction(system_id=system_id, review_run_id=old["M"], source_run_id=old["M"],
+                                      workbook_type="assets", status="ready", source_file="材料.xlsx"))
+            content = mail.HandoverContentObject(sha256=uuid4().hex, storage_key=uuid4().hex, mime_type="text/plain", size_bytes=1)
+            db.add(content)
+            db.flush()
+            self.make_mail(db, old["M"], content)
+            self.make_mail(db, old["S"], content)
+            content_id = content.id
+            db.commit()
+
+        impact = self.preview(system_id, old["M"], target="BM")
+        self.assertEqual(impact, self.preview(system_id, old["M"]))
+        self.assertEqual(impact["target_review_domain"], "B")
+        self.assertFalse(impact["pending_mail"])
+        self.assertEqual(impact["counts"], {
+            "runs": 1, "checks": len(full_report("M")["check_results"]), "confirmations": 1, "extractions": 1,
+            "milestones": 1, "tasks": 0, "uploads": 0, "profiles": 1, "notifications": 0,
+            "drafts": 1, "deliveries": 1, "mail_details": 4, "ledger_rows": 0, "ledger_workbooks": 0, "ledger_jobs": 0,
+        })
+        for sensitive in ("test_operator", "人工说明", "材料.xlsx", "@", "负责人", "a.txt", "固定登记名", "旧材料.zip"):
+            self.assertNotIn(sensitive, json.dumps(impact, ensure_ascii=False))
+        task = self.execute(self.create_task(system_id))
+        self.assertEqual(task.status, "succeeded", task.error_message)
+        with self.Session() as db:
+            self.assertIsNone(db.get(ReviewRun, old["M"]))
+            self.assertIsNone(db.scalar(select(ReviewManualConfirmation.id).where(ReviewManualConfirmation.review_run_id == old["M"])))
+            self.assertIsNotNone(db.get(ReviewRun, old["S"]))
+            self.assertEqual(db.scalars(select(mail.HandoverEmailDraft.review_run_id).where(
+                mail.HandoverEmailDraft.review_run_id.in_(old.values()))).all(), [old["S"]])
+            self.assertIsNotNone(db.get(mail.HandoverContentObject, content_id))
+
+    def test_preview_rejects_invalid_stale_and_cross_domain_bases(self):
+        system_id, old = self.create_system(("B", "S-OS"))
+        self.assertEqual(self.preview(system_id, old["S-OS"], "OS", "M")["source_review_domain"], "S-OS")
+        for source, target, base, status, code in (
+            ("B", "B", old["B"], 400, "REVIEW_DOMAIN_SOURCE_INVALID"),
+            ("B", "S-OS", old["B"], 409, "REVIEW_DOMAIN_ALREADY_EXISTS"),
+            ("B", "M", old["S-OS"], 409, "REVIEW_SOURCE_BASE_RUN_STALE"),
+            ("B", "?", old["B"], 400, "REVIEW_DOMAIN_ACTION_INVALID"),
+        ):
+            self.assertEqual(self.preview(system_id, base, source, target, status)["detail"]["code"], code)
+        self.preview(system_id, 0, "B", "M", 422)
+        self.preview(999999, old["B"], "B", "M", 404)
+        with self.Session() as db:
+            save_full_review_for_system(db, system_id, full_report("B"), "后续材料.zip", 4)
+        self.assertEqual(self.preview(system_id, old["B"], "B", "M", 409)["detail"]["code"], "REVIEW_SOURCE_BASE_RUN_STALE")
 
     def test_switch_saved_failed_verdict_preserves_identity_other_domain_and_numbering(self):
         system_id, old = self.create_system()
@@ -301,6 +363,7 @@ class ReplacementCases:
             db.flush()
             self.make_mail(db, old["M"], content, status="pending")
             db.commit()
+        self.assertTrue(self.preview(system_id, old["M"])["pending_mail"])
         task = self.execute(self.create_task(system_id))
         self.assertEqual(task.error_code, "REVIEW_DOMAIN_EMAIL_BUSY")
         with self.Session() as db:
@@ -518,12 +581,14 @@ class PostgreSQLReplacementTests(ReplacementCases, unittest.TestCase):
 
     def test_ledger_deletion_is_audited_and_late_sync_cannot_restore_source(self):
         system_id, old = self.create_system()
+        self.assertEqual(self.preview(system_id, old["M"])["counts"]["ledger_rows"], 0)
         with self.Session() as db:
             for key, value in {"app.operator": "测试", "app.source_system": "隔离测试", "app.reason": "建立测试台账", "app.source_type": "import"}.items():
                 db.execute(text("SELECT set_config(:key,:value,true)"), {"key": key, "value": value})
             table = TABLES["middleware"]["table"]
             db.execute(text(f'INSERT INTO asset."{table}" (system_id,review_domain,record_key,middleware_name,server_name,listen_port) VALUES (:system,\'M\',\'\',\'nginx\',\'h1\',\'80\')'), {"system": system_id})
             db.commit()
+        self.assertEqual(self.preview(system_id, old["M"])["counts"]["ledger_rows"], 1)
         task = self.execute(self.create_task(system_id))
         self.assertEqual(task.status, "succeeded", task.error_message)
         with self.Session() as db:

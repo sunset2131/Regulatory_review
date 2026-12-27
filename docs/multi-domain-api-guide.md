@@ -1,10 +1,10 @@
 # 同一系统多域材料对接指南
 
-更新时间：2026-10-16。本次仅更新后端；前端自行实现。请求路径均使用同源 `/api`。
+更新于 2026-12-27。前端与后端共用同源 `/api`。
 
 ## 模型与展示口径
 
-一个稳定的 `system_id` 可同时有 B、M、S、S-OS 材料。B/M 共用模板，由上传选择区分；S-OS 业务域为 S、类型为 OS纳管。上传其他域改为“新增该域材料”，不删除原域、不改系统名称、别名及负责人。同域再次提交完整材料为该域新一轮；复审只更新该域未通过项并保留该域其他结果。
+一个稳定的 `system_id` 可同时有 B、M、S、S-OS 材料。B/M 共用模板，由上传选择区分；S-OS 业务域为 S、类型为 OS纳管。默认新增其他材料域会保留现有域、系统名称、别名及负责人。若明确要替换原域，应单独选择切换，核对影响范围和源轮次。同域再次提交完整材料为该域新一轮；复审只更新该域未通过项并保留该域其他结果。
 
 `run_no` 为系统全局轮次，`domain_run_no` 为域内轮次。例如 B1、S1、B2 的全局轮次分别为 1、2、3。历史报告仍属于单个域。系统对象新增：
 
@@ -30,11 +30,12 @@
 
 ## 上传与复审
 
-1. 新系统：`new_full + system_name + domain + contacts`，沿用原异步上传流程。
+1. 新系统：`new_full + system_name + domain + contacts`。负责人仅提交名单 ID、个人版本和邮件开关，见[负责人接口](backend-api-inventory.md#负责人接口)。
 2. 已有系统先读取 `GET /systems/{id}/runs?review_domain=all`，取得 `system.latest_runs_by_domain`。同名查询候选也返回这些字段。
-3. 新增未存在域：`existing_full + system_id + domain`，不传其他域的 `base_run_id`。
-4. 更新已有域：`existing_full + system_id + domain + base_run_id`，基准取该域最新 ID。
+3. 新增未存在域：`existing_full + system_id + domain + material_domain_action=add_domain`，不传 `base_run_id`。
+4. 更新已有域：`existing_full + system_id + domain + base_run_id + material_domain_action=update_domain`，基准取该域最新 ID。
 5. 同域复审：`recheck + system_id + base_run_id + domain`。省略 domain 时从基准推导；复审不能新增域。
+6. 显式替换域使用 `switch_domain`，提交源域、最新源轮次和未登记的目标域，先核对[影响范围与确认步骤](review-domain-replacement-integration.md)。目标报告入库即删除源域历史，包括结论未通过的情况。
 
 ```ts
 type MaterialDomain = "B" | "M" | "S" | "S-OS";
@@ -47,6 +48,7 @@ const created = await apiJson<any>("/review-uploads", {
     task_type: "existing_full",
     system_id: systemId,
     domain: chosenDomain,
+    material_domain_action: baseline ? "update_domain" : "add_domain",
     base_run_id: baseline ?? undefined,
     file_name: file.name,
     file_size: file.size,
@@ -54,13 +56,15 @@ const created = await apiJson<any>("/review-uploads", {
 });
 ```
 
-之后 PUT 原始 ZIP 到 `/review-uploads/{id}/content`，收到 202 后轮询任务。每次只能上传一个域的完整 ZIP，目录结构按选择的域验证；新增域也必须完整审核。更新已有域缺基准为 `400 REVIEW_BASE_RUN_REQUIRED`；基准属于其他域为 `409 REVIEW_BASE_RUN_DOMAIN_MISMATCH`；基准过期为 409。其他域新轮次不会使本域基准过期。同一系统仍只允许一个活动上传/审核，冲突返回 409；不同系统共享原有上传并发、队列及单审核消费者，未增加无界并行。
+之后 PUT 原始 ZIP 到 `/review-uploads/{id}/content`，收到 202 后轮询任务。每次只能上传一个域的完整 ZIP，目录结构按选择的域验证；新增域也必须完整审核。显式更新已有域缺基准或基准已变化为 `409 REVIEW_BASE_RUN_STALE`，旧请求未指定操作且缺基准为 `400 REVIEW_BASE_RUN_REQUIRED`；基准属于其他域为 `409 REVIEW_BASE_RUN_DOMAIN_MISMATCH`；基准过期为 409。其他域新轮次不会使本域基准过期。同一系统仍只允许一个活动上传/审核，冲突返回 409；不同系统共享原有上传并发、队列及单审核消费者，未增加无界并行。
 
-Task 新增 `domain_run_no` 和 `material_domain_action`：`new_system`、`add_domain`、`update_domain`（旧无法确定时 `unknown`）；`material_domain_exists/material_domain_latest_run_id` 表示提交时该域基准，新增域任务成功后 action 仍为 `add_domain`。历史 changed 字段保留兼容，新流程不再表达域切换。
+Task 新增 `domain_run_no` 和 `material_domain_action`：`new_system`、`add_domain`、`update_domain`、`switch_domain`（旧无法确定时 `unknown`）；`material_domain_exists/material_domain_latest_run_id` 表示提交时该域基准，新增域任务成功后 action 仍为 `add_domain`。切换完成看 `status=succeeded` 且 `domain_switch_applied=true`。基准过期时核对新轮次后再提交，不自动重发。
 
 ## 报告与检查项
 
-人工确认通过仍用 `POST /api/systems/{id}/force-pass?review_domain=B`，只确认所选域的最新轮次并追加该域轮次；不传域兼容最近单轮，不支持 `all` 批量确认。只有各域均通过才整体通过，其他域未通过结论不会被一并覆盖。
+人工确认使用 `POST /api/systems/{id}/force-pass?review_domain=B&base_run_id=42`。材料域与管理员打开确认框时看到的轮次主键 `run.id` 都必填，缺少参数或选择 `all` 返回 400。只允许确认所选域最新且状态为 `failed` 的轮次。其他域新增轮次不影响基准。若基准已变化，返回 409，刷新并重新核对后再确认。成功时仅该域追加一轮，其他域结论不变，只有各域均通过才整体通过。
+
+管理员提交 `application/json` 请求体 `{"reason":"已复核原件"}`，只接受去除首尾空白后 1 至 500 个字符的说明。旧客户端可不传请求体。当前登录名和说明随人工轮保存。单轮详情的完整与 `view=compact` 响应均从 `report.manual_confirmation` 读取 `username` 和 `reason`，时间取 `run.created_at`。无记录时省略对象，未提交说明时 `reason` 为 `null`。不能从其他域、当前账号或原审核报告推断历史确认人。
 
 全部域页面使用：
 
@@ -72,7 +76,7 @@ GET /api/systems/8/runs?review_domain=all
 
 `review-summary` 只统计每域最新轮次：`domains` 为 Run 数组；顶层含 `total/passed/failed/warning_count/average_score/coverage_rate/status/review_types/review_domains`。总分及覆盖率按各轮检查项数量加权；不改变单轮评分规则。所有最新域通过才整体通过，预警数单独返回。全部域审核类型显示 `review_types`，单域则可展示对应 Run 的 `review_type`。
 
-`review-items` 返回 `{system_id,review_domain,total,offset,limit,items}`；每项含原检查项字段及 `review_domain/domain/system_type/run_no/domain_run_no`。`status=passed|warning|failed` 可与域筛选组合，省略为全部，limit 最大 200。检查项按域区分，同名项不合并。证据、整改跳转使用该项 `run_id/id`。选历史轮次时继续用 `/review-runs/{id}`，避免把当前域汇总当作历史报告。
+`review-items` 返回 `{system_id,review_domain,run_ids,total,offset,limit,items}`。每项含原检查项字段及 `review_domain/domain/system_type/run_no/domain_run_no`。`run_ids` 为本页采用的各域最新轮次主键集合，筛选前确定。与汇总的 `domains[].id` 不一致时应重新加载。`status=passed|warning|failed` 可与域筛选组合，省略为全部，limit 最大 200。检查项按域区分，同名项不合并。证据、整改跳转使用该项 `run_id/id`。选历史轮次时继续用 `/review-runs/{id}`，避免把当前域汇总当作历史报告。
 
 ## 提取与监控
 
@@ -120,7 +124,7 @@ GET /api/systems/8/runs?review_domain=all
 
 ## 交维进度与负责人
 
-`GET /systems/{id}/milestones?review_domain=all&limit=50&offset=0` 返回所有域的历史事件；事件含 review_domain 和 domain_run_no。新增 `current_by_domain`，键是材料域、值为该域最新事件；`summary_text` 将各域当前 AI 说明分段合并，不发起额外 AI 请求。原 `current` 只是最新单个事件，整体页不要仅显示它。单域筛选仅返回该域；全局 `/milestones` 同样可筛域。负责人接口保持系统级。
+`GET /systems/{id}/milestones?review_domain=all&limit=50&offset=0` 返回所有域的历史事件；事件含 review_domain 和 domain_run_no。新增 `current_by_domain`，键是材料域、值为该域最新事件；`summary_text` 将各域当前 AI 说明分段合并，不发起额外 AI 请求。原 `current` 只是最新单个事件，整体页不要仅显示它。单域筛选仅返回该域；全局 `/milestones` 同样可筛域。负责人接口保持系统级。交维总表和单系统页头使用内部 `GET /systems` 的 `domain_summaries`，每个有效域只计最后一轮。`active_task` 和 `latest_task` 分别表示进行中和最近已结束的任务，任务失败不替换有效审核结果。旧事件服务保留历史查询。
 
 ## 请求与部署
 

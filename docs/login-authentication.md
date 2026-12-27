@@ -1,6 +1,6 @@
-# 单管理员登录运维
+# 管理员登录运维
 
-平台提供一个网页登录账号 `admin`。初始密码为 `admin`，仅能在服务器本机使用。首次登录后设置新密码才能打开工作台。内网用户可用 HTTP 登录，单次正式会话有效 8 小时。
+默认网页登录账号为 `admin`。初始密码为 `admin`，仅能在服务器本机使用。首次登录后设置新密码才能打开工作台。服务器管理员可在本机增加同权限账号。所有账号共用业务数据，各自持有独立密码和会话，单次正式会话有效 8 小时。
 
 ## 初始化和启动
 
@@ -8,32 +8,57 @@ Linux 容器部署请按[容器部署说明](../deploy/README.md)初始化。初
 
 更新前停止旧服务并备份 PostgreSQL。覆盖后端和完整的前端构建，沿用服务器自己的 `.env`、数据库与上传目录。认证依赖 Python 标准库。用部署所用的 Python 执行以下命令，将 Alembic 升级至当前代码要求的版本。单管理员认证从 `20261203_02` 开始提供。
 
-Windows 便携版在项目根目录执行：
+Windows 便携版请在项目根目录的同一 PowerShell 窗口操作。直接启动 Python 和 `project.bat` 时应使用同一配置。按实际目标把示例中的 `.env` 换成对应文件。若进程使用 `DATABASE_URL` 覆盖值，先核实主机、库名和连接账号，再决定是否清除覆盖值。
 
 ```powershell
+$env:PLATFORM_ENV_FILE = (Resolve-Path -LiteralPath '.env').Path
+if (Test-Path Env:DATABASE_URL) { throw '请先核对进程中的数据库连接，确认使用配置文件后再清除覆盖值。' }
 .\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_database.py upgrade
 .\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_database.py check
-.\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_admin.py init
-.\project.bat --start
 ```
 
-Linux 使用已安装后端依赖的虚拟环境：
+版本检查通过后，用 `SELECT count(*) FROM platform_auth.accounts;` 在目标库确认管理员数量。仅在无管理员且需要默认账号时执行下面两条命令。在交互式终端按提示改密，完成后使用新密码登录。
+
+```powershell
+.\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_admin.py init
+.\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_admin.py activate
+```
+
+已有管理员时保留原账号。完成检查后，依次执行 `.\project.bat --check`、`.\project.bat --start`。
+
+Linux 使用已安装后端依赖的虚拟环境。初始化和激活仅用于确需新建默认账号的空账号表。
 
 ```bash
 .venv/bin/python backend/scripts/manage_database.py upgrade
 .venv/bin/python backend/scripts/manage_database.py check
-.venv/bin/python backend/scripts/manage_admin.py init
 ```
 
-首次从服务器本机打开 `http://127.0.0.1:<前端端口>/` 登录。可在 Windows 远程桌面操作，也可通过 SSH 本地端口转发访问 Linux 的回环入口。重复执行 `init` 会保留已有密码。
+按上方相同条件核对账号后，如需初始化，请在交互式终端执行以下命令。
+
+```bash
+.venv/bin/python backend/scripts/manage_admin.py init
+.venv/bin/python backend/scripts/manage_admin.py activate
+```
+
+若选择在网页完成首次改密，请在 `init` 后跳过命令行激活，仅开放本机入口并启动服务。从服务器本机打开 `http://127.0.0.1:<前端端口>/` 登录。可在 Windows 远程桌面操作，也可通过 SSH 本地端口转发访问 Linux 的回环入口。重复执行 `init` 会保留已有密码。
+
+## 增加同权限管理员
+
+升级至 `20261223_01` 后，在服务器终端运行以下命令，将 `example_user` 替换为新账号名。
+
+```bash
+python backend/scripts/manage_admin.py create --username example_user
+```
+
+容器内使用 `python scripts/manage_admin.py create --username example_user`。账号以小写英文字母开头，允许小写英文字母、数字、点、下划线、连字符，最长 32 个字符。按提示输入两次正式密码，随后可在网页登录。重名时不会覆盖原账号。创建功能仅限服务器终端，网页不提供注册入口。
 
 ## 修改、重置和退出
 
-工作台右上角的 `admin` 菜单提供修改密码和退出。日常改密校验当前密码，并撤销所有设备上的旧会话。退出只撤销当前会话。改密及退出不取消已经入队的审核任务。
+工作台右上角的账号菜单提供修改密码和退出。日常改密校验当前密码，并撤销该账号在所有设备上的旧会话。退出只撤销当前会话。两项操作均不影响其他账号及已入队的审核任务。
 
 新密码和重置用的临时密码须为 8 至 128 个字符，并包含至少一个大写和一个小写英文字母。
 
-忘记密码时，在服务器交互式终端运行 `manage_admin.py reset`。用前节对应的 Python 路径，按提示隐藏输入两次临时密码。命令撤销所有旧会话。随后在服务器回环入口用临时密码登录并修改。运维命令没有密码参数。
+忘记密码时，在服务器交互式终端运行 `manage_admin.py reset --username example_user`，按提示输入两次临时密码。命令撤销该账号的旧会话。随后运行 `manage_admin.py activate --username example_user` 完成本机改密。这两条命令省略账号时默认操作 `admin`。运维命令没有密码参数。
 
 ## 内网 HTTP 与代理
 

@@ -7,61 +7,116 @@
     :subtitle="subtitle"
     @update:model-value="close"
   >
-    <ul class="flex flex-col gap-2.5">
-      <li
+    <div class="mb-3 flex flex-wrap items-center gap-2 text-sm">
+      <Badge variant="info">{{ domainCategoryLabel(domain) }}</Badge>
+      <span class="min-w-0 break-all font-semibold">{{ systemName }}</span>
+    </div>
+
+    <section v-if="isSwitch" aria-labelledby="replacement-title" class="mb-4 space-y-2 rounded-lg border border-border p-3" :aria-busy="busy">
+      <div class="flex flex-wrap items-center justify-between gap-1">
+        <h3 id="replacement-title" class="text-sm font-semibold">源域影响范围</h3>
+        <Button variant="outline" size="sm" type="button" :disabled="busy" @click="refresh">
+          <RefreshCw data-icon="inline-start" />刷新范围
+        </Button>
+      </div>
+      <p v-if="busy" role="status" class="text-sm text-muted-foreground">正在核对源域记录…</p>
+      <Alert v-if="error" variant="destructive">{{ error }}</Alert>
+      <Alert v-else-if="preview?.pending_mail" variant="destructive">源域有待发送或待对账邮件。处理后请刷新范围。</Alert>
+      <Alert v-else-if="changed" variant="warning">影响范围已变化，尚未提交。请核对最新数量后重新确认。</Alert>
+      <template v-if="preview && !error">
+        <p class="text-xs text-muted-foreground">{{ domainCategoryLabel(sourceDomain) }} · 截至第 {{ preview.source_run_no }} 轮，以下为当前预计移除的记录数。</p>
+        <dl class="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
+          <div v-for="[key, label] in impactFields" :key="key" class="flex items-baseline justify-between gap-1 border-b border-border py-1.5">
+            <dt class="text-muted-foreground">{{ label }}</dt>
+            <dd class="num break-all font-semibold">{{ preview.counts[key] }}</dd>
+          </div>
+        </dl>
+      </template>
+    </section>
+    <Alert v-if="continuation" variant="warning">将使用已暂存的压缩包，跳过上一步列出的旧版 Office 文件。</Alert>
+    <ol v-else class="space-y-2.5">
+      <Item
         v-for="(item, index) in items"
         :key="item.title"
-        class="flex gap-3 rounded-[var(--radius-ctl)] border border-slate-200/70 bg-white px-3.5 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+        as="li"
+        variant="outline"
+        size="sm"
+        class="flex-nowrap items-start"
       >
-        <span class="num mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-500/10 text-[0.7rem] font-semibold text-blue-600">
-          {{ index + 1 }}
-        </span>
-        <div class="min-w-0">
-          <p class="text-sm font-semibold text-slate-800">{{ item.title }}</p>
-          <p class="mt-0.5 text-xs leading-5 text-slate-500">{{ item.detail }}</p>
-        </div>
-      </li>
-    </ul>
+        <Badge variant="info" class="num">{{ index + 1 }}</Badge>
+        <ItemContent class="min-w-0">
+          <ItemTitle class="line-clamp-none font-semibold">{{ item.title }}</ItemTitle>
+          <ItemDescription class="line-clamp-none">{{ item.detail }}</ItemDescription>
+        </ItemContent>
+      </Item>
+    </ol>
 
-    <p v-if="isSwitch" class="mt-3 rounded-[var(--radius-ctl)] border border-rose-200/80 bg-rose-50/80 px-3.5 py-2.5 text-xs leading-5 font-medium text-rose-700">
-      源域的历史审核、提取数据、资产台账和本地邮件记录将被删除；其他材料域、系统名称、负责人和资产修改历史保留。已发送的邮件不能撤回。
-    </p>
-
-    <p class="mt-3 rounded-[var(--radius-ctl)] border border-slate-200/70 bg-slate-50/60 px-3.5 py-2.5 text-xs leading-5 text-slate-500">
-      {{ note }}
-    </p>
+    <Alert v-if="isSwitch" variant="destructive" class="mt-3">
+      <TriangleAlert aria-hidden="true" />
+      <AlertDescription>
+        源域的历史审核、提取数据、资产台账和本地邮件记录将被删除。其他材料域、系统名称、负责人和资产修改历史保留。已发送的邮件不能撤回。
+      </AlertDescription>
+    </Alert>
+    <Alert role="note" class="mt-3 bg-muted">
+      <Info aria-hidden="true" />
+      <AlertDescription>{{ note }}</AlertDescription>
+    </Alert>
 
     <template #footer>
-      <button type="button" class="btn" @click="$emit('open-templates')">
-        <Download :size="14" />
+      <Button v-if="!continuation" type="button" variant="outline" @click="$emit('open-templates')">
+        <Download data-icon="inline-start" />
         下载材料模板
-      </button>
-      <button type="button" class="btn" @click="close">再检查一下</button>
-      <button type="button" class="btn btn-primary" @click="$emit('confirm')">{{ confirmLabel }}</button>
+      </Button>
+      <Button type="button" variant="outline" @click="close">再检查一下</Button>
+      <Button type="button" :variant="isSwitch ? 'destructive' : 'default'" :disabled="isSwitch && !ready" @click="confirm">
+        {{ confirmLabel }}
+      </Button>
     </template>
   </AppModal>
 </template>
 
 <script setup>
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Item, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item'
 import { computed } from 'vue'
-import { Download } from 'lucide-vue-next'
+import { Download, Info, RefreshCw, TriangleAlert } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
+import { impactFields, useReplacementPreview } from '../../composables/useReplacementPreview'
+import { DIRECTORY_EXAMPLES, WORKBOOK_LABELS } from '../../lib/materialChecklist'
 import { domainCategoryLabel } from '../../lib/format'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   domain: { type: String, default: '' },
+  systemName: { type: String, default: '' },
+  replacement: { type: Object, default: null },
+  continuation: { type: Boolean, default: false },
   // add_domain / switch_domain：已有系统新增域或替换域时的确认文案。
   action: { type: String, default: '' },
   sourceDomain: { type: String, default: '' },
 })
 
-const emit = defineEmits(['update:modelValue', 'confirm', 'open-templates'])
+const emit = defineEmits(['update:modelValue', 'confirm', 'open-templates', 'stale'])
 
 const isSwitch = computed(() => props.action === 'switch_domain' && Boolean(props.domain))
 const isAddDomain = computed(() => props.action === 'add_domain' && Boolean(props.domain))
 
+const scope = computed(() => props.modelValue && isSwitch.value ? props.replacement : null)
+const { preview, ready, busy, error, changed, refresh } = useReplacementPreview(scope, selected => emit('stale', selected))
+
+async function confirm() {
+  if (!isSwitch.value) {
+    emit('confirm')
+    return
+  }
+  const selected = scope.value
+  if (ready.value && await refresh() && selected === scope.value) emit('confirm', selected)
+}
+
 const title = computed(() => {
+  if (props.continuation) return '继续预审前核对替换范围'
   if (isSwitch.value) return '切换材料域前确认材料'
   if (isAddDomain.value) return '新增材料域前确认材料'
   return '投递前确认材料'
@@ -70,6 +125,7 @@ const title = computed(() => {
 const subtitle = computed(() => {
   if (isSwitch.value) {
     const source = props.sourceDomain ? domainCategoryLabel(props.sourceDomain) : '源域'
+    if (props.continuation) return `目标报告保存后，${domainCategoryLabel(props.domain)} 将替换 ${source}。请再次核对源域影响范围。`
     return `即将用 ${domainCategoryLabel(props.domain)} 替换 ${source}：本次需上传 ${domainCategoryLabel(props.domain)} 完整材料并执行完整审核。报告保存成功后，${source} 的历史将被删除；其他材料域不受影响。`
   }
   if (isAddDomain.value) {
@@ -80,35 +136,21 @@ const subtitle = computed(() => {
 })
 
 const confirmLabel = computed(() => {
+  if (props.continuation) return '确认切换并继续预审'
   if (isSwitch.value) return `确认切换为 ${domainCategoryLabel(props.domain)} 并上传`
   if (isAddDomain.value) return `确认并上传 ${domainCategoryLabel(props.domain)} 完整材料`
-  return '确认无误，去上传'
+  return '确认无误，开始上传'
 })
 
 const note = computed(() => {
   if (isSwitch.value) {
-    return '切换在审核任务保存成功时生效，不要求审核结论通过；任务失败、取消或校验异常时原域保留。上传过程中可以随时取消，材料整理好之后重新投递即可。'
+    return '只要目标报告保存成功，即使材料未通过也会删除源域历史。任务失败或取消时原域保留。实际数量以保存时为准。如需保留历史，返回选择新增域。'
   }
   if (isAddDomain.value) {
     return '三项都确认无误后开始上传。上传过程中可以随时取消，材料整理好之后重新投递即可。'
   }
-  return '三项都确认无误后再选择 ZIP 投递。上传过程中可以随时取消，材料整理好之后重新投递即可。'
+  return '确认后开始上传所选 ZIP。返回检查时，已选文件和负责人会保留。'
 })
-
-// 各域模板的解压目录与标准清单不同，文案按域区分，避免 OS 域材料看到资产表/接口表/K8s。
-const DIRECTORY_EXAMPLES = {
-  B: '（1.统一服务台 ... 10.后台账号管理）',
-  M: '（1.统一服务台 ... 10.后台账号管理）',
-  S: '（1.监控服务 ... 6.后台账号管理）',
-  'S-OS': '（1.交维设备清单 ... 11.后台账号）',
-}
-
-const WORKBOOK_LABELS = {
-  B: '资产表、接口表、K8s 清单（选填）',
-  M: '资产表、接口表、K8s 清单（选填）',
-  S: '资产表、接口表、K8s 清单（选填）',
-  'S-OS': '交维设备清单、主机账号清单',
-}
 
 // 与材料模板对齐的三项自检要求；不一致会直接影响目录识别与标准清单解析。
 const items = computed(() => {

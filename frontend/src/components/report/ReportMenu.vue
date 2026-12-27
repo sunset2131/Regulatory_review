@@ -1,29 +1,32 @@
 <template>
-  <div ref="root" class="relative" @keydown.esc.prevent.stop="open = false">
-    <button type="button" class="btn h-8 px-2.5 text-xs max-sm:w-8 max-sm:px-0" :disabled="disabled" aria-haspopup="menu" aria-label="下载报告" :aria-expanded="open" @click="toggle">
-      <Download :size="14" />
-      <span class="hidden sm:inline">下载报告</span>
-      <ChevronDown :size="13" :class="open && 'rotate-180'" class="hidden transition-transform sm:block" />
-    </button>
-
-    <div v-if="open" class="glass-panel absolute right-0 z-30 mt-1.5 w-44 overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 p-1 shadow-[var(--shadow-pop)]" role="menu">
-      <button type="button" role="menuitem" class="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100/80 disabled:text-slate-400" :disabled="downloading.pdf" @click="choose('pdf')">
-        <LoaderCircle v-if="downloading.pdf" :size="14" class="animate-spin text-blue-600" />
-        <FileText v-else :size="14" class="text-rose-500" />
-        {{ downloading.pdf ? 'PDF 生成中…' : '导出 PDF 报告' }}
-      </button>
-      <button type="button" role="menuitem" class="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100/80 disabled:text-slate-400" :disabled="downloading.xlsx" @click="choose('xlsx')">
-        <LoaderCircle v-if="downloading.xlsx" :size="14" class="animate-spin text-blue-600" />
-        <FileSpreadsheet v-else :size="14" class="text-emerald-600" />
-        {{ downloading.xlsx ? 'XLSX 生成中…' : '导出 XLSX 报告' }}
-      </button>
-    </div>
+  <div>
+    <ActionMenu ref="menu" label="下载报告" content-class="w-48" :disabled="disabled">
+      <template #trigger>
+        <Button variant="outline" size="sm" class="max-sm:size-11 max-sm:px-0" :disabled="disabled" aria-label="下载报告">
+          <Download data-icon="inline-start" aria-hidden="true" />
+          <span class="hidden sm:inline">下载报告</span>
+          <ChevronDown data-icon="inline-end" class="hidden sm:block" aria-hidden="true" />
+        </Button>
+      </template>
+      <DropdownMenuItem
+        v-for="item in formats"
+        :key="item.format"
+        :disabled="downloading[item.format]"
+        @select.prevent="choose(item.format)"
+      >
+        <component :is="item.icon" :class="item.color" aria-hidden="true" />
+        {{ downloading[item.format] ? item.label + ' 生成中…' : '导出 ' + item.label + ' 报告' }}
+      </DropdownMenuItem>
+    </ActionMenu>
   </div>
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronDown, Download, FileSpreadsheet, FileText, LoaderCircle } from 'lucide-vue-next'
+import { ref, watch } from 'vue'
+import { ChevronDown, Download, FileSpreadsheet, FileText } from 'lucide-vue-next'
+import { Button } from '@/components/ui/button'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import ActionMenu from '../layout/ActionMenu.vue'
 
 const props = defineProps({
   disabled: { type: Boolean, default: false },
@@ -32,25 +35,17 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['download'])
-const root = ref(null)
-const open = ref(false)
-
-function toggle() {
-  if (props.disabled) return
-  open.value = !open.value
-}
+const menu = ref(null)
+const formats = [
+  { format: 'pdf', label: 'PDF', icon: FileText, color: 'text-destructive' },
+  { format: 'xlsx', label: 'XLSX', icon: FileSpreadsheet, color: 'text-success' },
+]
 
 function choose(format) {
-  open.value = false
+  if (props.disabled || props.downloading[format]) return
+  menu.value?.close()
   emit('download', format)
 }
 
-function onPointerDown(event) {
-  if (!root.value?.contains(event.target)) open.value = false
-}
-
-watch(() => [props.disabled, props.contextKey], () => { open.value = false })
-
-onMounted(() => document.addEventListener('pointerdown', onPointerDown))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDown))
+watch(() => props.contextKey, () => menu.value?.close())
 </script>

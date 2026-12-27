@@ -311,7 +311,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             for run_id in (first, second):
                 db.get(ReviewRun, run_id).created_at = datetime(2026, 1, 1)
         client = TestClient(main_module.app, base_url="https://test", cookies={"review_session": "fixture"})
-        with patch.object(main_module, "SessionLocal", self.Session), patch("auth_router.auth.read_session", return_value=Session("fixture", False)):
+        with patch.object(main_module, "SessionLocal", self.Session), patch("auth_router.auth.read_session", return_value=Session("fixture", False, username="reviewer")):
             params = {"view": "feed", "limit": 1, "q": "接口清单"}
             initial = client.get("/api/milestones", params=params).json()
             self.assertEqual(initial["total"], 2)
@@ -352,7 +352,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             task.system_id = self.system_id
             task.status = "succeeded"
         client = TestClient(main_module.app, base_url="https://test", cookies={"review_session": "fixture"})
-        with patch.object(main_module, "SessionLocal", self.Session), patch("auth_router.auth.read_session", return_value=Session("fixture", False)):
+        with patch.object(main_module, "SessionLocal", self.Session), patch("auth_router.auth.read_session", return_value=Session("fixture", False, username="reviewer")):
             response = client.get("/api/milestones", params=[("view", "feed"), ("event_id", f"task:{task_id}"), ("event_id", "run:99999")])
             self.assertEqual(response.status_code, 200, response.text)
             body = response.json()
@@ -473,6 +473,8 @@ class MilestoneSummaryTest(unittest.TestCase):
                 async with main_module.lifespan(app):
                     self.assertTrue(app.state.milestone_summary_manager.ready)
 
+        # The app shutdown disables future child processes in this interpreter.
+        self.addCleanup(main_module.start_process_runtime)
         asyncio.run(run_lifespan())
         self.assertFalse(app.state.milestone_summary_manager.ready)
 
@@ -525,7 +527,7 @@ class MilestoneSummaryTest(unittest.TestCase):
         with self.Session() as db:
             self.assertTrue(db.get(ReviewMilestoneSummary, summary_id).notification_dispatched)
 
-    def test_retry_after_delivery_failure_reenables_one_notification_attempt(self):
+    def test_retry_summary_does_not_reenable_consumed_notification(self):
         run_id = self._run()
         with self.Session() as db:
             row = summary_service.ensure_milestone_summary(db, db.get(ReviewRun, run_id), notification_requested=True)
@@ -533,7 +535,7 @@ class MilestoneSummaryTest(unittest.TestCase):
             row.notification_dispatched = True
             db.commit()
             row = summary_service.retry_milestone_summary(db, run_id)
-            self.assertFalse(row.notification_dispatched)
+            self.assertTrue(row.notification_dispatched)
             self.assertEqual(row.status, "pending")
 
     def test_four_paragraph_format_and_failed_item_coverage_are_enforced(self):

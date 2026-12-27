@@ -417,12 +417,12 @@ class SettingsRuntime:
                 self._save_file(group, payload, edits, client)
             return self.view()
 
-    def _guard(self, group, payload, rows, values, sources):
+    def _guard(self, group, payload, rows, values, sources, *, operation="保存"):
         if type(payload.get("group_version")) is not int or (
             payload["group_version"] != self._group_version(group, rows)
             or payload.get("effective_version") != self._version(group, values, sources)
         ):
-            raise SettingsError("该组设置已更新，请重新加载后再保存。", status=409)
+            raise SettingsError(f"该组设置已更新，请重新加载后再{operation}。", status=409)
 
     def _save_runtime(self, group, payload, edits, client):
         with self.session_factory.begin() as db:
@@ -462,26 +462,51 @@ class SettingsRuntime:
         except Exception:
             self.reload_state = {"status": "warning", "message": "配置文件已保存，修改历史暂不可用。"}
 
-    def probe_values(self, group, mode, raw_edits):
+    def _probe_snapshot(self, group, payload, *, required=False):
+        """Under self.lock, validate and return the same snapshot used to construct the probe."""
+        # Older saved probes and AI/SMTP clients sent no versions. Never accept a partial guard.
+        if not required and not any(key in payload for key in ("group_version", "effective_version", "file_version")):
+            return self.rows, self.effective, self.document
+        try:
+            current = read_env_file(self.path)
+        except SettingsError as error:
+            if error.status == 503:
+                raise
+            current = None
+        if (
+            current is None
+            or current.content != self.environment.content
+            or payload.get("file_version") != self._token(self.environment.content)
+        ):
+            raise SettingsError("文件配置已更新，请重新加载后再测试。", status=409)
+        with self.session_factory() as db:
+            rows = store.load_groups(db)
+        previous, sources, document = self._values(self.environment, rows)
+        self._guard(group, payload, rows, previous, sources, operation="测试")
+        return rows, previous, document
+
+    def probe_values(self, group, mode, raw_edits, *, versions=None):
         with self.lock:
             if group not in GROUPS or mode not in ("saved", "draft"):
                 raise SettingsError("设置测试参数无效。")
+            rows, previous, document = self._probe_snapshot(group, versions or {})
             if mode == "saved" or not raw_edits:
-                return dict(self.effective)
+                return dict(previous)
             edits = self._instructions(group, raw_edits)
             if any(FIELDS[key].apply_action != "live" for key in edits):
                 candidate = update_text(self.environment, edits)
-                values, _, _ = self._values(candidate, self.rows)
-                validate_deployment(values, self.effective, edits, self.path.parent, self.bootstrap,
+                values, _, _ = self._values(candidate, rows)
+                validate_deployment(values, previous, edits, self.path.parent, self.bootstrap,
                                     separate_frontend="FRONTEND_PORT" in self._deployment_owners)
                 return values
-            return self._draft_runtime_values(group, edits, self.rows, self.effective, self.document)
+            return self._draft_runtime_values(group, edits, rows, previous, document)
 
     def document_probe_values(self, payload):
         with self.lock:
             mode = payload.get("mode")
             if mode == "saved":
-                return dict(self.active)
+                _, values, _ = self._probe_snapshot(DOCUMENT_GROUP, payload)
+                return {key: values[key] for key in self.active}
             if mode != "draft":
                 raise SettingsError("请选择测试已保存配置或草稿。")
             edits = self._instructions(DOCUMENT_GROUP, payload.get("changes"))
@@ -490,22 +515,7 @@ class SettingsRuntime:
                 raise SettingsError("文档解析服务草稿只能包含基址和 Token。", fields={
                     key: "该字段不属于文档解析服务测试。" for key in other_fields
                 })
-            try:
-                current = read_env_file(self.path)
-            except SettingsError as error:
-                if error.status == 503:
-                    raise
-                current = None
-            if (
-                current is None
-                or current.content != self.environment.content
-                or payload.get("file_version") != self._token(self.environment.content)
-            ):
-                raise SettingsError("文件配置已更新，请重新加载后再测试。", status=409)
-            with self.session_factory() as db:
-                rows = store.load_groups(db)
-            previous, sources, document = self._values(self.environment, rows)
-            self._guard(DOCUMENT_GROUP, payload, rows, previous, sources)
+            rows, previous, document = self._probe_snapshot(DOCUMENT_GROUP, payload, required=True)
             return self._draft_runtime_values(DOCUMENT_GROUP, edits, rows, previous, document)
 
     def _draft_runtime_values(self, group, edits, rows, previous, document):

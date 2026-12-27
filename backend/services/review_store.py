@@ -2,6 +2,7 @@
 Persistence service for review results.
 """
 import json
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 from sqlalchemy import JSON, case, cast, func, select
 from sqlalchemy.orm import Session, defer
 
-from db.models import ReviewItem, ReviewRun, System
+from db.models import ReviewItem, ReviewManualConfirmation, ReviewRun, System
 
 from .material_privacy import redact_material_report
 from .milestone_summary_service import ensure_milestone_summary
@@ -24,7 +25,9 @@ from .system_service import (
 )
 from .domain_catalog import category_fields, normalize_domain_filter, normalize_review_domain, normalize_review_domain_filter, normalize_type_filter, stored_review_domain, system_domain_fields
 from .system_identity import SystemIdentityError, name_conflicts
+from .review_counts import run_item_count, summary_warning_count
 from .review_domain_state import latest_run_ids, run_domain_condition
+from .system_progress_service import domain_summary, load_system_progress
 
 
 PASS_MESSAGE = "交维材料审核通过"
@@ -274,6 +277,7 @@ def stage_recheck_review(
 
     run = ReviewRun(
         system_id=system.id,
+        notification_contacts_version=system.contacts_version,
         run_no=run_no,
         domain_run_no=_next_domain_run_no(db, system.id, stored_review_domain(merged_report.get("review_domain"), merged_report.get("domain") or system.domain)),
         review_type="recheck",
@@ -321,6 +325,8 @@ def save_force_pass_review(
     *,
     system: System,
     base_run: ReviewRun,
+    username: str,
+    reason: str | None,
     merged_report: dict,
     raw_report: dict,
     prepared: PreparedReviewReport | None = None,
@@ -339,6 +345,7 @@ def save_force_pass_review(
             prepared_raw_json=prepared_raw_json,
             prepared_extractions=prepared_extractions,
         )
+        db.add(ReviewManualConfirmation(review_run_id=run.id, username=username, reason=reason))
         db.commit()
         db.refresh(system)
         db.refresh(run)
@@ -367,6 +374,7 @@ def _stage_force_pass_review(
     run_no = _next_run_no(db, system.id)
     run = ReviewRun(
         system_id=system.id,
+        notification_contacts_version=system.contacts_version,
         run_no=run_no,
         domain_run_no=_next_domain_run_no(db, system.id, stored_review_domain(base_run.review_domain, base_run.domain)),
         review_type="force_pass",
@@ -411,6 +419,42 @@ def _stage_force_pass_review(
     return run
 
 
+def _weighted_average(pairs, digits: int) -> float | None:
+    scores = [(float(value), max(1, int(total or 0))) for value, total in pairs if value is not None]
+    if not scores:
+        return None
+    return round(sum(value * weight for value, weight in scores) / sum(weight for _, weight in scores), digits)
+
+
+def _system_summary(raw: str | None, domains: dict | None) -> dict:
+    """Only seven cached fields belong to the system summary. Never unpack arbitrary JSON."""
+    cache = _loads_json(raw)
+    summary = {}
+    if isinstance(cache, dict):
+        if cache.get("overall_status") in ("passed", "failed"):
+            summary["overall_status"] = cache["overall_status"]
+        for key in ("overall_total", "overall_passed", "overall_failed", "overall_warning_count"):
+            if type(cache.get(key)) is int and cache[key] >= 0:
+                summary[key] = cache[key]
+        for key, maximum in (("overall_score", 100), ("overall_coverage_rate", 1)):
+            value = cache.get(key)
+            if type(value) in (int, float) and 0 <= value <= maximum and math.isfinite(value):
+                summary[key] = value
+            elif key in cache and value is None:
+                summary[key] = None
+    if domains:
+        rows = domains.values()
+        summary.setdefault("overall_status", "passed" if all(row["status"] == "passed" for row in rows) else "failed")
+        if "overall_score" not in summary:
+            summary["overall_score"] = _weighted_average(((row["average_score"], row["total"]) for row in rows), 2)
+        total = sum(row["total"] or 0 for row in rows)
+        failed = sum(row["failed"] or 0 for row in rows)
+        summary.setdefault("overall_total", total)
+        summary.setdefault("overall_failed", failed)
+        summary.setdefault("overall_passed", total - failed)
+    return summary
+
+
 def system_to_dict(system: System, *, domain_state: dict | None = None) -> dict:
     display_name = system.system_alias or system.system_name
     if domain_state is None:
@@ -426,7 +470,7 @@ def system_to_dict(system: System, *, domain_state: dict | None = None) -> dict:
         "review_domains": domain_state["review_domains"],
         **system_domain_fields(domain_state["review_domains"]),
         "latest_runs_by_domain": domain_state["latest_runs_by_domain"],
-        **(_loads_json(system.review_summary_json) or {}),
+        **_system_summary(system.review_summary_json, domain_state.get("domain_summaries")),
         "latest_run_id": system.latest_run_id,
         "latest_status": system.latest_status,
         "latest_score": system.latest_score,
@@ -472,7 +516,7 @@ def run_to_dict(run: ReviewRun) -> dict:
         "domain_switch_applied": bool(run.domain_switch_applied),
         "review_scope": "full" if run.review_type == "full" else "partial" if run.review_type == "recheck" else "manual",
         "expected_item_count": run.total,
-        "completed_item_count": len(_loads_json(run.target_item_names_json) or []) if run.review_type == "recheck" else run.total,
+        "completed_item_count": run_item_count(run),
         "source_file_name": run.source_file_name,
         "source_file_size": run.source_file_size,
         "status": run.status,
@@ -492,7 +536,7 @@ def run_to_dict(run: ReviewRun) -> dict:
         "min_score": run.min_score,
         "max_score": run.max_score,
         "coverage_rate": run.coverage_rate,
-        "warning_count": _to_int(summary.get("warning_count")),
+        "warning_count": summary_warning_count(summary),
         "review_outcome": summary.get("review_outcome", run.status),
         "target_item_names": _loads_json(run.target_item_names_json),
         "created_at": _dt(run.created_at),
@@ -506,40 +550,23 @@ def list_systems(db: Session, *, domain: str | None = None, review_domain: str |
         type_filter = normalize_type_filter(system_type)
     except ValueError as exc:
         raise ValueError(str(exc)) from exc
-    run_counts = dict(
-        db.execute(
-            select(ReviewRun.system_id, func.count(ReviewRun.id))
-            .group_by(ReviewRun.system_id)
-        ).all()
-    )
     systems = db.execute(
         select(System)
-        .order_by(System.latest_review_at.desc().nullslast(), System.updated_at.desc())
+        .order_by(System.latest_review_at.desc().nullslast(), System.updated_at.desc(), System.id)
     ).scalars().all()
 
-    domain_states = {system.id: _system_domain_state(system) for system in systems}
-    latest_run_ids_all = {
-        run_id
-        for state in domain_states.values()
-        for run_id in state["latest_runs_by_domain"].values()
-        if isinstance(run_id, int)
-    }
-    run_statuses = (
-        dict(
-            db.execute(
-                select(ReviewRun.id, ReviewRun.status).where(ReviewRun.id.in_(latest_run_ids_all))
-            ).all()
-        )
-        if latest_run_ids_all
-        else {}
-    )
-
+    progress = load_system_progress(db) if systems else {}
     items = []
     for system in systems:
         category = stored_review_domain(system.review_domain, system.domain)
-        state = domain_states[system.id]
-        available_domains = set(state["review_domains"])
-        available_domains.add(category)
+        current = progress.get(system.id, {})
+        summaries = current.get("domain_summaries", {})
+        available_domains = set(summaries) or {category}
+        state = {
+            "review_domains": sorted(available_domains),
+            "domain_summaries": summaries,
+            "latest_runs_by_domain": {domain: data["run_id"] for domain, data in summaries.items()},
+        }
         if domain_filter and not any(category_fields(item)["domain"] == domain_filter for item in available_domains):
             continue
         if review_filter and review_filter != "all" and review_filter not in available_domains:
@@ -547,15 +574,12 @@ def list_systems(db: Session, *, domain: str | None = None, review_domain: str |
         if type_filter and not any(category_fields(item)["system_type"] == type_filter for item in available_domains):
             continue
         row = system_to_dict(system, domain_state=state)
-        domain_statuses = {
-            dom: run_statuses[rid]
-            for dom, rid in state["latest_runs_by_domain"].items()
-            if rid in run_statuses and run_statuses[rid]
-        }
-        if not domain_statuses and system.latest_status:
-            domain_statuses[category] = system.latest_status
-        row["domain_statuses"] = domain_statuses
-        row["run_count"] = int(run_counts.get(system.id, 0))
+        row["domain_statuses"] = {domain: data["status"] for domain, data in summaries.items() if data["status"]}
+        row["domain_summaries"] = summaries
+        row["active_task"] = current.get("active_task")
+        row["latest_task"] = current.get("latest_task")
+        row["latest_tasks_by_domain"] = current.get("latest_tasks_by_domain", {})
+        row["run_count"] = current.get("run_count", 0)
         items.append(row)
     return {"items": items}
 
@@ -587,8 +611,19 @@ def get_system_runs(db: Session, system_id: int, review_domain: str | None = Non
         previous_by_domain[run.id] = previous_by_domain.get(category)
         previous_by_domain[category] = run
 
+    if category_filter:
+        resource = system_to_dict(system)
+    else:
+        state = {
+            "review_domains": sorted(latest_by_domain) or [stored_review_domain(system.review_domain, system.domain)],
+            "domain_summaries": {key: domain_summary(run) for key, run in latest_by_domain.items()},
+            "latest_runs_by_domain": {key: run.id for key, run in latest_by_domain.items()},
+        }
+        resource = system_to_dict(system, domain_state=state)
+        resource["domain_summaries"] = state["domain_summaries"]
+
     return {
-        "system": system_to_dict(system),
+        "system": resource,
         "latest_by_domain": {
             category: run_to_dict(run) for category, run in latest_by_domain.items()
         },
@@ -616,8 +651,13 @@ def get_review_run_detail(db: Session, run_id: int, *, include_items: bool = Tru
     items_query = select(ReviewItem if include_items else ReviewItem.id).where(ReviewItem.run_id == run_id).order_by(ReviewItem.id.asc())
     items = db.scalars(items_query).all()
 
-    report = _report_for_display(_loads_json(run.merged_report_json) or {})
-    report.update(category_fields(stored_review_domain(run.review_domain, run.domain)))
+    report = _report_with_category(run, _loads_json(run.merged_report_json) or {})
+    if run.review_type == "force_pass":
+        confirmation = db.scalar(
+            select(ReviewManualConfirmation).where(ReviewManualConfirmation.review_run_id == run.id)
+        )
+        if confirmation is not None:
+            report["manual_confirmation"] = {"username": confirmation.username, "reason": confirmation.reason}
     report_items = report.get("check_results") if isinstance(report, dict) else []
     if not isinstance(report_items, list):
         report_items = []
@@ -673,8 +713,6 @@ def get_system_review_summary(db: Session, system_id: int, review_domain: str | 
     total = sum(int(run.total or 0) for run in selected)
     passed = sum(int(run.passed or 0) for run in selected)
     failed = sum(int(run.failed or 0) for run in selected)
-    weighted_scores = [(float(run.average_score), max(int(run.total or 0), 1)) for run in selected if run.average_score is not None]
-    coverage = [(float(run.coverage_rate), max(int(run.total or 0), 1)) for run in selected if run.coverage_rate is not None]
     domains = [run_to_dict(run) for run in selected]
     return {
         "system_id": system_id,
@@ -686,8 +724,8 @@ def get_system_review_summary(db: Session, system_id: int, review_domain: str | 
         "failed": failed,
         "warning_count": sum(domain["warning_count"] for domain in domains),
         "review_types": sorted({run.review_type for run in selected}),
-        "average_score": round(sum(score * weight for score, weight in weighted_scores) / sum(weight for _, weight in weighted_scores), 2) if weighted_scores else None,
-        "coverage_rate": round(sum(value * weight for value, weight in coverage) / sum(weight for _, weight in coverage), 4) if coverage else None,
+        "average_score": _weighted_average(((run.average_score, run.total) for run in selected), 2),
+        "coverage_rate": _weighted_average(((run.coverage_rate, run.total) for run in selected), 4),
         "status": "passed" if all(run.status == "passed" for run in selected) else "failed",
     }
 
@@ -699,10 +737,12 @@ def list_system_review_items(db: Session, system_id: int, review_domain: str | N
     category = None if category in (None, "all") else category
     if status not in (None, "passed", "warning", "failed"):
         raise ValueError("检查项状态必须为 passed、warning 或 failed。")
+    # 固定这一页使用的轮次。计数和取行之间可能完成新审核，空页也需要让客户端识别换轮。
+    run_ids = sorted(db.scalars(latest_run_ids(system_id, category)).all())
     query = (
         select(ReviewItem, ReviewRun).options(defer(ReviewRun.raw_report_json), defer(ReviewRun.merged_report_json))
         .join(ReviewRun, ReviewRun.id == ReviewItem.run_id)
-        .where(ReviewRun.id.in_(latest_run_ids(system_id, category)))
+        .where(ReviewRun.id.in_(run_ids))
     )
     if status:
         stored_status = cast(ReviewItem.raw_item_json, JSON)["review_status"].as_string() if db.get_bind().dialect.name == "postgresql" else func.json_extract(ReviewItem.raw_item_json, "$.review_status")
@@ -713,6 +753,7 @@ def list_system_review_items(db: Session, system_id: int, review_domain: str | N
     return {
         "system_id": system_id,
         "review_domain": category or "all",
+        "run_ids": run_ids,
         "total": int(total),
         "offset": offset,
         "limit": limit,
@@ -737,23 +778,24 @@ def get_review_run_raw(db: Session, run_id: int) -> dict | None:
         "domain_switch_applied": bool(run.domain_switch_applied),
         "review_scope": "full" if run.review_type == "full" else "partial" if run.review_type == "recheck" else "manual",
         "expected_item_count": run.total,
-        "completed_item_count": len(_loads_json(run.target_item_names_json) or []) if run.review_type == "recheck" else run.total,
+        "completed_item_count": run_item_count(run),
         "raw_report": _report_with_category(run, _loads_json(run.raw_report_json) or {}),
         "merged_report": _report_with_category(run, _loads_json(run.merged_report_json) or {}),
     }
 
 
 def _report_with_category(run: ReviewRun, report: dict) -> dict:
-    result = _report_for_display(report)
+    result = _report_for_display(report, manual=run.review_type == "force_pass")
     result.update(category_fields(stored_review_domain(run.review_domain, run.domain)))
     return result
 
 
-def _report_for_display(report: dict) -> dict:
-    return redact_material_report(
-        report,
-        redact_sensitive_values=False,
-    )
+def _report_for_display(report: dict, *, manual: bool = False) -> dict:
+    result = redact_material_report(report, redact_sensitive_values=False)
+    if not manual:
+        for key in ("force_pass", "force_pass_base_run_id", "force_pass_base_run_no"):
+            result.pop(key, None)
+    return result
 
 
 def item_to_dict(item: ReviewItem) -> dict:
@@ -901,6 +943,7 @@ def _stage_full_review_to_system(
     run_no = _next_run_no(db, system.id)
     run = ReviewRun(
         system_id=system.id,
+        notification_contacts_version=system.contacts_version,
         run_no=run_no,
         domain_run_no=_next_domain_run_no(db, system.id, review_domain),
         review_type="full",

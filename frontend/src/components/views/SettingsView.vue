@@ -1,76 +1,67 @@
 <template>
   <section class="settings-shell min-w-0" aria-labelledby="settings-title">
-    <!-- 顶部通栏（严格对齐 127.0.0.1:8000/settings .page-header-row） -->
     <header class="settings-header-row">
       <div class="flex min-w-0 flex-wrap items-center gap-2.5">
-        <h1 id="settings-title" class="text-[22px] font-bold leading-tight tracking-[-0.02em] text-[#0f172a]">
+        <h1 id="settings-title" class="page-title">
           设置
         </h1>
 
-        <!-- 状态胶囊组 -->
         <div v-if="settings" class="flex flex-wrap items-center gap-1.5">
-          <span class="app-pill" :class="reviewAiReady ? 'app-pill--ok' : 'app-pill--muted'">
-            审核 AI {{ reviewAiReady ? '已就绪' : '未配置' }}
-          </span>
-          <span class="app-pill" :class="mailReady ? 'app-pill--ok' : 'app-pill--muted'">
-            SMTP {{ mailReady ? '已就绪' : '未配置' }}
-          </span>
-          <span v-if="totalPendingCount > 0" class="app-pill app-pill--warn">
-            {{ totalPendingCount }} 项待生效
-          </span>
-          <span v-if="dirty" class="app-pill app-pill--blue">
-            {{ handoffDirty ? '联动设置未保存' : edits.length + ' 项未保存' }}
-          </span>
+          <Badge variant="secondary">审核 AI {{ reviewAiReady ? '已配置' : '配置不全' }}</Badge>
+          <Badge variant="secondary">SMTP {{ mailReady ? '已配置' : '配置不全' }}</Badge>
+          <Badge v-if="totalPendingCount > 0" variant="warn">{{ totalPendingCount }} 项待生效</Badge>
+          <Badge v-if="dirty" variant="info">{{ handoffDirty ? '联动设置未保存' : edits.length + ' 项未保存' }}</Badge>
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
-        <!-- 紧凑搜索框 -->
-        <div class="relative w-52 sm:w-60">
+      <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+        <div class="relative flex w-full items-center sm:w-60">
           <label for="settings-search" class="sr-only">查找设置</label>
-          <Search :size="14" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
+          <Search class="pointer-events-none absolute left-3 size-4 text-muted-foreground" aria-hidden="true" />
+          <Input
             id="settings-search"
+            ref="searchInput"
             v-model="search"
             type="search"
-            placeholder="检索配置名称或变量名..."
-            class="settings-search-input w-full pl-8"
-            :class="search ? 'pr-7' : 'pr-2.5'"
+            placeholder="搜索配置名称或变量名"
+            class="scroll-m-4 pl-9 pr-11 [&::-webkit-search-cancel-button]:hidden"
             :disabled="!settings"
-          >
-          <button
+          />
+          <Button
             v-if="search"
             type="button"
-            class="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-slate-600"
+            variant="ghost"
+            size="icon-sm"
+            class="absolute right-0.5 text-muted-foreground"
             aria-label="清空搜索"
-            @click="search = ''"
+            @click="clearSearch"
           >
-            <X :size="12" />
-          </button>
+            <X aria-hidden="true" />
+          </Button>
         </div>
 
-        <button type="button" class="settings-soft-btn" @click="openHistory">
+        <Button type="button" variant="outline" @click="openHistory">
           <History :size="14" />
           <span>修改历史</span>
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          class="settings-soft-btn"
+          variant="outline"
           v-if="groupKey !== 'asset_handoff'"
           :disabled="Boolean(busy) || dirty"
           :title="dirty ? '保存或取消修改后即可重新读取 .env' : '重新读取服务器 .env 文件'"
           @click="reload"
         >
-          <RefreshCw :size="14" :class="busy === 'reload' && 'animate-spin'" />
+          <RefreshCw aria-hidden="true" />
           <span>{{ busy === 'reload' ? '读取中…' : '重新读取' }}</span>
-        </button>
+        </Button>
       </div>
     </header>
 
     <!-- 顶部全局状态/报错条 -->
-    <div v-if="reloadProblem" ref="reloadAlert" class="settings-alert mt-3" role="alert" tabindex="-1">
-      <div class="flex items-start gap-2">
-        <AlertCircle :size="15" class="mt-0.5 shrink-0 text-rose-500" />
+    <div v-if="reloadProblem" ref="reloadAlert" tabindex="-1" class="mt-3">
+      <Alert variant="destructive" class="[overflow-wrap:anywhere]">
+        <AlertCircle aria-hidden="true" />
         <div class="min-w-0 flex-1">
           <p class="font-medium">{{ reloadProblem.message }}</p>
           <ul v-if="Object.keys(reloadProblem.fields).length" class="mt-1 list-inside list-disc space-y-0.5 text-xs">
@@ -79,69 +70,70 @@
             </li>
           </ul>
         </div>
-      </div>
+      </Alert>
     </div>
 
-    <div
+    <Alert
       v-else-if="reloadStatus?.status && reloadStatus.status !== 'ok' || reloadStatus?.message"
-      class="mt-3 flex items-center gap-2 rounded-xl border border-blue-200/75 bg-blue-50/70 px-3.5 py-2 text-xs text-blue-800 [overflow-wrap:anywhere]"
+      class="mt-3 [overflow-wrap:anywhere]"
+      variant="info"
       role="status"
     >
-      <CheckCircle2 :size="14" class="shrink-0 text-blue-600" />
+      <CheckCircle2 aria-hidden="true" />
       <span>
         <strong class="font-semibold">.env 重载：</strong>
         {{ reloadStatus.message || resultStatus(reloadStatus.status) }}
       </span>
-    </div>
+    </Alert>
 
     <!-- 搜索结果浮层列表 -->
-    <section v-if="keyword" aria-label="搜索结果" class="settings-card mt-3 !p-2.5">
-      <div class="flex items-center justify-between px-2 pb-1.5 text-xs text-slate-500">
-        <span>匹配结果</span>
-        <span class="num font-semibold text-slate-700">{{ matches.length }} 项</span>
-      </div>
-      <p v-if="!matches.length" class="px-2 py-3 text-center text-xs text-slate-500" role="status">
-        没有找到匹配“{{ search.trim() }}”的设置项。
-      </p>
-      <ul v-else class="max-h-60 divide-y divide-slate-100 overflow-y-auto">
-        <li v-for="match in matches" :key="`${match.group.key}-${match.field.key}`">
-          <button
-            type="button"
-            class="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[#eff6ff] disabled:opacity-50"
-            :disabled="pendingOperation"
-            @click="openMatch(match)"
-          >
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="text-[13px] font-semibold text-slate-800 [overflow-wrap:anywhere]">{{ match.field.label || match.field.key }}</span>
-                <span class="source-tag-inline">{{ groupLabel(match.group.key) }}</span>
+    <section v-if="keyword" aria-label="搜索结果" class="mt-3">
+      <Card class="gap-0 p-2.5">
+        <div class="flex items-center justify-between px-2 pb-1.5 text-xs text-slate-500">
+          <span>匹配结果</span>
+          <span class="num font-semibold text-slate-700">{{ matches.length }} 项</span>
+        </div>
+        <p v-if="!matches.length" class="px-2 py-3 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]" role="status">
+          没有找到匹配“{{ search.trim() }}”的设置项。
+        </p>
+        <ul v-else class="max-h-60 divide-y divide-slate-100 overflow-y-auto">
+          <li v-for="match in matches" :key="`${match.group.key}-${match.field.key}`">
+            <Button
+              type="button"
+              variant="ghost"
+              class="w-full justify-between gap-3 px-2.5 py-2 text-left whitespace-normal"
+              :disabled="pendingOperation"
+              @click="openMatch(match)"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-semibold text-slate-800 [overflow-wrap:anywhere]">{{ match.field.label || match.field.key }}</span>
+                  <Badge variant="info">{{ groupLabel(match.group.key) }}</Badge>
+                </div>
+                <code class="mt-0.5 block font-mono text-xs text-slate-500 [overflow-wrap:anywhere]">{{ match.field.key }}</code>
               </div>
-              <code class="mt-0.5 block font-mono text-[11px] text-slate-500 [overflow-wrap:anywhere]">{{ match.field.key }}</code>
-            </div>
-            <ChevronRight :size="14" class="shrink-0 text-slate-400" />
-          </button>
-        </li>
-      </ul>
+              <ChevronRight :size="14" class="shrink-0 text-slate-400" />
+            </Button>
+          </li>
+        </ul>
+      </Card>
     </section>
 
-    <!-- 双栏工作区（严格对齐 .settings-workbench：224px 左侧粘性导航 + 右侧独立卡片栈） -->
     <div class="settings-workbench">
       <!-- 桌面端左侧粘性配置项导航 -->
       <nav class="settings-subnav hidden lg:block" aria-label="设置分组">
         <div class="mb-2 flex items-center justify-between px-2 pt-0.5">
-          <span class="text-[12px] font-semibold tracking-wide text-[#64748b]">配置项</span>
-          <span class="num inline-flex h-[18px] min-w-[20px] items-center justify-center rounded-full bg-[#f1f5f9] px-1.5 text-[11px] font-semibold text-[#475569]">
-            {{ Object.keys(SETTINGS_GROUPS).length }}
-          </span>
+          <span class="text-xs font-semibold tracking-wide text-muted-foreground">配置项</span>
+          <Badge variant="neutral" class="num">{{ Object.keys(SETTINGS_GROUPS).length }}</Badge>
         </div>
 
         <div class="flex flex-col gap-1">
-          <button
+          <Button
             v-for="(label, key) in SETTINGS_GROUPS"
             :key="key"
             type="button"
-            class="settings-subnav__item"
-            :class="key === groupKey && 'is-active'"
+            variant="ghost"
+            class="settings-subnav__item w-full gap-2.5 px-2.5 py-2.5"
             :data-active="key === groupKey"
             :aria-current="key === groupKey ? 'page' : undefined"
             :disabled="pendingOperation"
@@ -149,100 +141,94 @@
           >
             <component :is="GROUP_ICONS[key] || SlidersHorizontal" :size="15" class="settings-subnav__icon" />
             <span class="min-w-0 flex-1 text-left">
-              <span class="block truncate text-[13.5px] font-semibold leading-snug">{{ groupLabel(key) }}</span>
-              <span class="mt-0.5 block truncate text-[11.5px] leading-tight text-[#64748b]">{{ groupShortDesc(key) }}</span>
+              <span class="block truncate text-sm font-semibold leading-snug">{{ groupLabel(key) }}</span>
+              <span class="mt-0.5 block truncate text-xs leading-tight text-muted-foreground">{{ groupShortDesc(key) }}</span>
             </span>
             <span
               class="settings-subnav__dot"
               :class="groupDotClass(key)"
               :title="groupDotTitle(key)"
             />
-          </button>
+          </Button>
         </div>
       </nav>
 
-      <!-- 窄屏横向滚动胶囊导航 -->
-      <div class="flex flex-wrap gap-1.5 lg:hidden" role="tablist" aria-label="设置分组">
-        <button
+      <nav class="flex flex-wrap gap-1.5 lg:hidden" aria-label="设置分组">
+        <Button
           v-for="(label, key) in SETTINGS_GROUPS"
           :key="key"
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors"
-          :class="key === groupKey
-            ? 'border-[#bfdbfe] bg-[#eff6ff] text-[#1e40af]'
-            : 'border-slate-200/80 bg-white/80 text-slate-600 hover:bg-slate-100'"
+          :variant="key === groupKey ? 'secondary' : 'outline'"
+          size="sm"
+          :aria-current="key === groupKey ? 'page' : undefined"
+          :class="key === groupKey && 'border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] text-[var(--color-primary-active)]'"
           :disabled="pendingOperation"
           @click="$emit('select-group', key)"
         >
           <component :is="GROUP_ICONS[key] || SlidersHorizontal" :size="13" />
           {{ groupLabel(key) }}
-        </button>
-      </div>
+        </Button>
+      </nav>
 
-      <!-- 右侧内容列（每个配置区块与测试区均为独立轻量卡片 .settings-card） -->
-      <div class="min-w-0 space-y-3.5" :aria-busy="Boolean(busy)">
+      <div class="flex min-w-0 flex-col gap-3.5" :aria-busy="Boolean(busy)">
         <!-- 加载骨架屏 -->
-        <div v-if="!settings && !loadError" class="settings-card space-y-4" role="status" aria-label="正在读取设置">
+        <Card v-if="!settings && !loadError" class="gap-4 p-4 sm:p-5" role="status" aria-label="正在读取设置">
           <div class="flex items-center gap-3 border-b border-slate-100 pb-3">
-            <div class="loading-pulse size-8 rounded-lg" />
+            <Skeleton class="size-8 rounded-lg" />
             <div class="space-y-1.5">
-              <div class="loading-pulse h-4 w-32 rounded" />
-              <div class="loading-pulse h-3 w-56 rounded" />
+              <Skeleton class="h-4 w-32 rounded" />
+              <Skeleton class="h-3 w-56 rounded" />
             </div>
           </div>
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div v-for="n in 4" :key="n" class="space-y-1.5">
-              <div class="loading-pulse h-3.5 w-24 rounded" />
-              <div class="loading-pulse h-9 w-full rounded-lg" />
+              <Skeleton class="h-3.5 w-24 rounded" />
+              <Skeleton class="h-9 w-full rounded-lg" />
             </div>
           </div>
-        </div>
+        </Card>
 
         <!-- 加载失败 -->
-        <div v-if="loadError" class="settings-alert flex flex-wrap items-center justify-between gap-2" role="alert">
+        <Alert v-if="loadError" variant="destructive" class="flex flex-wrap items-center justify-between gap-2">
           <span class="flex items-center gap-2">
             <AlertCircle :size="15" class="shrink-0 text-rose-500" />
             {{ loadError }}
           </span>
-          <button type="button" class="settings-soft-btn" :disabled="Boolean(busy)" @click="load">
+          <Button type="button" variant="outline" :disabled="Boolean(busy)" @click="load">
             <RefreshCw :size="13" />
             重新读取设置
-          </button>
-        </div>
+          </Button>
+        </Alert>
 
         <!-- 空分组 -->
         <AssetHandoffSettings v-if="settings && groupKey === 'asset_handoff'"
           @dirty="handoffDirty = $event" @pending="handoffPending = $event" @enabled="handoffEnabled = $event" />
-        <div v-else-if="settings && !group" class="settings-card py-8 text-center text-sm text-slate-500">
+        <Card v-else-if="settings && !group" class="p-8 text-center text-sm text-muted-foreground">
           该分组当前没有可用设置。
-        </div>
+        </Card>
 
         <template v-if="group">
           <!-- 保存冲突/错误提示 -->
-          <div v-if="saveError" ref="saveAlert" class="settings-alert" role="alert" tabindex="-1">
-            <div class="flex items-start gap-2">
-              <AlertCircle :size="15" class="mt-0.5 shrink-0 text-rose-500" />
+          <div v-if="saveError" ref="saveAlert" tabindex="-1">
+            <Alert variant="destructive" class="[overflow-wrap:anywhere]">
+              <AlertCircle aria-hidden="true" />
               <div class="min-w-0 flex-1">
                 <p class="font-medium">{{ saveError.message }}</p>
                 <div v-if="saveError.conflict" class="mt-2 flex flex-wrap items-center gap-2 text-xs">
                   <span>草稿已保留。重新读取后请核对最新值，再保存修改。</span>
-                  <button type="button" class="settings-soft-btn" :disabled="Boolean(busy)" @click="load">
+                  <Button type="button" variant="outline" :disabled="Boolean(busy)" @click="load">
                     重新读取并保留草稿
-                  </button>
+                  </Button>
                 </div>
               </div>
-            </div>
+            </Alert>
           </div>
 
           <!-- 保存成功通知 -->
-          <div
-            v-if="saveNotice"
-            class="flex items-center gap-2 rounded-xl border border-[#a7f3d0] bg-[#ecfdf5] px-4 py-2.5 text-xs font-medium text-[#047857]"
-            role="status"
-          >
-            <CheckCircle2 :size="14" class="shrink-0" />
+          <Alert v-if="saveNotice" variant="success" role="status">
+            <CheckCircle2 aria-hidden="true" />
             <span>{{ saveNotice.message || SAVE_MESSAGES[saveNotice.section] }}</span>
-          </div>
+          </Alert>
 
           <!-- 部署形态 + 容器托管参数（只读字段独立于编辑区） -->
           <DeploymentOverview
@@ -251,124 +237,83 @@
             :fields="managedFields"
           />
 
-          <!-- 每个配置区块独立成卡片（头部直接带图标 + 状态胶囊 + 取消修改 + 蓝色保存按钮） -->
           <section
             v-for="(section, sIndex) in sections"
             :key="section.key"
-            class="settings-card"
             :aria-labelledby="`settings-section-${section.key}`"
           >
-            <!-- 卡片头部（完全复刻 .settings-card__head） -->
-            <header class="settings-card__head">
-              <div class="flex min-w-0 items-start gap-3">
-                <div class="settings-card__icon">
-                  <component :is="GROUP_ICONS[groupKey] || SlidersHorizontal" :size="16" />
-                </div>
-                <div class="min-w-0">
-                  <h2 :id="`settings-section-${section.key}`" class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[#0f172a]">
-                    {{ sections.length === 1 ? sectionSingleTitle(groupKey) : `${groupLabel(groupKey)} · ${section.title}` }}
-                  </h2>
-                  <p class="mt-0.5 text-[12px] leading-relaxed text-[#64748b]">
-                    {{ sectionDescription(section.key, sIndex) }}
-                  </p>
-                </div>
-              </div>
-
-              <div class="flex shrink-0 flex-wrap items-center gap-2">
-                <span
-                  v-if="sIndex === 0"
-                  class="app-pill"
-                  :class="pendingFields > 0 ? 'app-pill--warn' : 'app-pill--ok'"
-                >
-                  <span class="size-1.5 rounded-full" :class="pendingFields > 0 ? 'bg-amber-500' : 'bg-emerald-500'" />
-                  {{ pendingFields > 0 ? `${pendingFields} 项待生效` : '已就绪' }}
-                </span>
-                <button
-                  v-if="sectionEditCount(section.key) > 0 || (section === sections.at(-1) && dirty)"
-                  type="button"
-                  class="settings-text-btn"
-                  :disabled="!dirty || Boolean(busy)"
-                  @click="discard"
-                >
-                  <RotateCcw :size="13" />
-                  <span>取消修改</span>
-                </button>
-                <button
-                  type="button"
-                  class="settings-primary-btn"
-                  :disabled="saveDisabled(section.key)"
-                  @click="save(section.key)"
-                >
-                  {{ saveLabel(section.key) }}
-                </button>
-              </div>
-            </header>
-
-            <!-- 表单字段网格 -->
-            <div class="space-y-4">
-              <div v-for="block in section.blocks" :key="block.key" class="space-y-4">
-                <h3 v-if="block.title" class="border-t border-slate-100 pt-3.5 text-[14px] font-semibold text-[#334155]">
-                  {{ block.title }}
-                </h3>
-
-                <div v-if="block.common.length" class="grid grid-cols-1 gap-x-4 gap-y-4 md:grid-cols-2">
-                  <SettingsField
-                    v-for="field in block.common"
-                    :key="field.key"
-                    :field="field"
-                    :draft="drafts[field.key]"
-                    :error="fieldError(field.key)"
-                    :busy="Boolean(busy)"
-                    :force-locked="serviceFieldLocked(field)"
-                    @change="handleFieldChange(field.key, $event)"
-                  />
+            <Card class="gap-0 overflow-visible p-4 sm:p-5">
+              <header class="settings-card__head">
+                <div class="flex min-w-0 items-start gap-3">
+                  <div class="settings-card__icon">
+                    <component :is="GROUP_ICONS[groupKey] || SlidersHorizontal" :size="16" />
+                  </div>
+                  <div class="min-w-0">
+                    <h2 :id="`settings-section-${section.key}`" class="text-base font-semibold leading-snug">
+                      {{ sections.length === 1 ? sectionSingleTitle(groupKey) : `${groupLabel(groupKey)} · ${section.title}` }}
+                    </h2>
+                    <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      {{ sectionDescription(section.key) }}
+                    </p>
+                  </div>
                 </div>
 
-                <div v-if="block.key.endsWith('-service') && servicePairingWarning" class="settings-note flex-wrap" role="status">
-                  <Info :size="14" class="mt-0.5 shrink-0 text-amber-500" />
-                  <span class="min-w-0 flex-1">{{ servicePairingWarning }}</span>
-                  <button
-                    v-if="canRestoreServicePair"
+                <div class="flex flex-wrap items-center gap-2">
+                  <Badge v-if="sIndex === 0 && pendingFields" variant="warn">
+                    {{ pendingFields }} 项待生效{{ pendingAction }}
+                  </Badge>
+                  <Button
+                    v-if="sectionEditCount(section.key) > 0 || (section === sections.at(-1) && dirty)"
                     type="button"
-                    class="w-full text-left text-[12px] font-semibold text-[#2563eb] underline underline-offset-2 disabled:opacity-45 sm:w-auto sm:shrink-0"
-                    :disabled="Boolean(busy)"
-                    @click="restoreServicePair"
+                    variant="ghost"
+                    :disabled="!dirty || Boolean(busy)"
+                    @click="discard"
                   >
-                    地址与 Token 一起恢复文件配置
-                  </button>
+                    <RotateCcw :size="13" />
+                    <span>取消修改</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    :disabled="saveDisabled(section.key)"
+                    @click="save(section.key)"
+                  >
+                    {{ busy === 'save' && sectionEditCount(section.key) ? '保存中…' : saveLabel(section.key) }}
+                  </Button>
                 </div>
+              </header>
 
-                <div v-if="block.key.endsWith('-service') && serviceReuseNote" class="settings-note flex-wrap" role="status">
-                  <Info :size="14" class="mt-0.5 shrink-0 text-slate-400" />
-                  <span class="min-w-0 flex-1">{{ serviceReuseNote }}</span>
-                </div>
+              <div v-if="sIndex === 0" class="mb-4 flex flex-wrap items-start gap-x-8 gap-y-3 text-xs leading-5">
+                <dl class="flex min-w-0 flex-col gap-1">
+                  <dt class="text-muted-foreground">当前生效来源</dt>
+                  <dd class="flex flex-wrap gap-x-3 gap-y-1" data-settings-sources>
+                    <span v-for="[label, count] in sourceCounts" :key="label">{{ label }} {{ count }} 项</span>
+                  </dd>
+                </dl>
+                <dl v-if="hasTest" class="flex min-w-0 flex-1 basis-56 flex-col gap-1" data-settings-test-summary>
+                  <dt class="text-muted-foreground">本页最近测试</dt>
+                  <dd v-if="busy === 'test'" role="status">正在测试…</dd>
+                  <dd v-else-if="lastTest" class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <Badge :variant="testPassed ? 'ok' : 'bad'">{{ testPassed ? '通过' : testOutcome ? '未通过' : '请求异常' }}</Badge>
+                    <span>{{ testTarget }} · {{ lastTest.mode === 'draft' ? '草稿' : '已存值' }}</span>
+                    <time :datetime="lastTest.receivedAt" title="本页收到响应的北京时间" class="num">
+                      {{ historyDate(lastTest.receivedAt) }}
+                    </time>
+                  </dd>
+                  <dd v-else>暂无当前配置的测试结果</dd>
+                </dl>
+                <Button v-if="hasTest" type="button" variant="outline" size="sm" class="self-center"
+                  :disabled="testDisabled" @click="focusTest">前往测试</Button>
+              </div>
 
-                <!-- 高级参数子面板（轻量化展开，无厚重嵌套框） -->
-                <details
-                  v-if="block.advanced.length"
-                  class="settings-subpanel"
-                  :open="expanded[block.key]"
-                  @toggle="expanded[block.key] = $event.target.open"
-                >
-                  <summary class="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-[13.5px] font-semibold text-[#334155] hover:text-[#0f172a]">
-                    <span class="inline-flex items-center gap-1.5">
-                      <ChevronRight
-                        :size="14"
-                        class="text-slate-400 transition-transform duration-150"
-                        :class="expanded[block.key] && 'rotate-90 text-[#2563eb]'"
-                      />
-                      <span>高级参数</span>
-                      <span class="num rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                        {{ block.advanced.length }}
-                      </span>
-                    </span>
-                    <span class="text-[12px] font-normal text-[#64748b]">
-                      {{ expanded[block.key] ? '点击收起' : '展开配置并发、超时与高级项' }}
-                    </span>
-                  </summary>
-                  <div class="mt-3.5 grid grid-cols-1 gap-x-4 gap-y-4 md:grid-cols-2">
+              <div class="flex flex-col gap-4">
+                <div v-for="block in section.blocks" :key="block.key" class="flex flex-col gap-4">
+                  <h3 v-if="block.title" class="border-t border-slate-100 pt-3.5 text-[14px] font-semibold text-[color:var(--color-ink-soft)]">
+                    {{ block.title }}
+                  </h3>
+
+                  <div v-if="block.common.length" class="grid grid-cols-1 gap-x-4 gap-y-4 md:grid-cols-2">
                     <SettingsField
-                      v-for="field in block.advanced"
+                      v-for="field in block.common"
                       :key="field.key"
                       :field="field"
                       :draft="drafts[field.key]"
@@ -378,219 +323,274 @@
                       @change="handleFieldChange(field.key, $event)"
                     />
                   </div>
-                </details>
+
+                  <div v-if="block.key.endsWith('-service') && servicePairingWarning" class="settings-note flex-wrap" role="status">
+                    <Info :size="14" class="mt-0.5 shrink-0 text-amber-500" />
+                    <span class="min-w-0 flex-1">{{ servicePairingWarning }}</span>
+                    <Button
+                      v-if="canRestoreServicePair"
+                      type="button"
+                      variant="link"
+                      class="w-full justify-start p-0 text-xs whitespace-normal sm:w-auto"
+                      :disabled="Boolean(busy)"
+                      @click="restoreServicePair"
+                    >
+                      地址与 Token 一起恢复文件配置
+                    </Button>
+                  </div>
+
+                  <div v-if="block.key.endsWith('-service') && serviceReuseNote" class="settings-note flex-wrap" role="status">
+                    <Info :size="14" class="mt-0.5 shrink-0 text-slate-400" />
+                    <span class="min-w-0 flex-1">{{ serviceReuseNote }}</span>
+                  </div>
+
+                  <!-- 高级参数子面板（轻量化展开，无厚重嵌套框） -->
+                  <details
+                    v-if="block.advanced.length"
+                    class="settings-subpanel"
+                    :open="expanded[block.key]"
+                    @toggle="expanded[block.key] = $event.target.open"
+                  >
+                    <summary class="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-sm font-semibold text-[color:var(--color-ink-soft)] hover:text-[color:var(--color-ink)]">
+                      <span class="inline-flex items-center gap-1.5">
+                        <ChevronRight
+                          :size="14"
+                          class="text-slate-400"
+                          :class="expanded[block.key] && 'rotate-90 text-[color:var(--color-primary)]'"
+                        />
+                        <span>高级参数</span>
+                        <span class="num rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
+                          {{ block.advanced.length }}
+                        </span>
+                      </span>
+                      <span class="text-xs font-normal text-muted-foreground">
+                        {{ expanded[block.key] ? '点击收起' : '展开配置并发、超时与高级项' }}
+                      </span>
+                    </summary>
+                    <div class="mt-3.5 grid grid-cols-1 gap-x-4 gap-y-4 md:grid-cols-2">
+                      <SettingsField
+                        v-for="field in block.advanced"
+                        :key="field.key"
+                        :field="field"
+                        :draft="drafts[field.key]"
+                        :error="fieldError(field.key)"
+                        :busy="Boolean(busy)"
+                        :force-locked="serviceFieldLocked(field)"
+                        @change="handleFieldChange(field.key, $event)"
+                      />
+                    </div>
+                  </details>
+                </div>
               </div>
-            </div>
+            </Card>
           </section>
 
           <!-- 通用文档解析服务连接测试 -->
           <section
             v-if="groupKey === 'document_tools' && serviceFields.length"
-            class="settings-card"
             aria-labelledby="settings-document-service-test-title"
           >
-            <header class="settings-card__head !mb-3.5 !pb-3">
-              <div class="flex min-w-0 items-start gap-3">
-                <div class="settings-card__icon">
-                  <ServerCog :size="16" />
+            <Card class="gap-0 overflow-visible p-4 sm:p-5">
+              <header class="settings-card__head">
+                <div class="flex min-w-0 items-start gap-3">
+                  <div class="settings-card__icon">
+                    <ServerCog :size="16" />
+                  </div>
+                  <div class="min-w-0">
+                    <h2 id="settings-document-service-test-title" class="text-base font-semibold leading-snug">
+                      文档服务连接测试
+                    </h2>
+                    <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      先检查服务状态，再用合成的 DOCX 验证 Token 和解析结果。不会保存修改或发送真实材料。
+                    </p>
+                  </div>
                 </div>
-                <div class="min-w-0">
-                  <h2 id="settings-document-service-test-title" class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[#0f172a]">
-                    文档服务连接测试
-                  </h2>
-                  <p class="mt-0.5 text-[12px] leading-relaxed text-[#64748b]">
-                    先检查就绪状态，再用合成的 DOCX 验证 Token 和解析契约；不会保存修改，也不会发送真实材料。
-                  </p>
+                <Badge :variant="serviceConfigured ? 'ok' : 'neutral'">
+                  当前配置：{{ serviceStateLabel }}
+                </Badge>
+              </header>
+
+              <div class="mt-3 flex flex-wrap items-center gap-2.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  :disabled="testDisabled || (serviceTestMode === 'draft' && !documentServiceDirty)"
+                  @click="testDocumentService"
+                >
+                  <FlaskConical :size="14" class="text-[color:var(--color-primary)]" />
+                  <span>{{ busy === 'test' ? '测试中…' : '测试连接' }}</span>
+                </Button>
+
+                <div class="relative inline-flex items-center">
+                  <label for="settings-service-test-mode" class="sr-only">文档服务测试配置来源</label>
+                  <SettingsSelect
+                    id="settings-service-test-mode"
+                    v-model="serviceTestMode"
+                    size="sm"
+                    :options="serviceTestModeOptions"
+                    :disabled="Boolean(busy)"
+                  />
                 </div>
-              </div>
-              <span class="app-pill" :class="serviceConfigured ? 'app-pill--ok' : 'app-pill--muted'">
-                当前配置：{{ serviceStateLabel }}
-              </span>
-            </header>
 
-            <div class="mt-3 flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                class="settings-soft-btn"
-                :disabled="Boolean(busy) || (serviceTestMode === 'draft' && !documentServiceDirty)"
-                @click="testDocumentService"
-              >
-                <FlaskConical :size="14" class="text-[#2563eb]" />
-                <span>{{ busy === 'test' ? '测试中…' : '测试连接' }}</span>
-              </button>
-
-              <div class="relative inline-flex items-center">
-                <label for="settings-service-test-mode" class="sr-only">文档服务测试配置来源</label>
-                <SettingsSelect
-                  id="settings-service-test-mode"
-                  v-model="serviceTestMode"
-                  size="sm"
-                  :options="serviceTestModeOptions"
-                  :disabled="Boolean(busy)"
-                />
-              </div>
-
-              <span class="text-[12px] text-[#64748b]">
-                {{ documentServiceDirty ? '保存请使用上方「保存」；当前草稿可直接测试。' : '修改服务地址或 Token 后可测试当前草稿。' }}
-              </span>
-            </div>
-
-            <div v-if="testError?.probe === DOCUMENT_SERVICE_PROBE" ref="serviceTestAlert" class="settings-alert mt-3" role="alert" tabindex="-1">
-              <div class="flex items-start gap-2">
-                <AlertCircle :size="15" class="mt-0.5 shrink-0 text-rose-500" />
-                <span>{{ testError.message }}</span>
-              </div>
-            </div>
-
-            <div
-              v-if="testOutcome?.probe === DOCUMENT_SERVICE_PROBE"
-              class="mt-3 break-words rounded-xl border px-3.5 py-2.5 text-xs"
-              :class="testOutcomeClass"
-              role="status"
-            >
-              <div class="flex items-center gap-1.5 font-semibold">
-                <CheckCircle2 v-if="isSuccessStatus(testOutcome.status)" :size="14" class="shrink-0 text-emerald-600" />
-                <AlertCircle v-else :size="14" class="shrink-0 text-rose-500" />
-                <span>
-                  通用文档解析服务 ·
-                  {{ testOutcome.mode === 'draft' ? '当前草稿' : '已保存设置' }} ·
-                  {{ resultStatus(testOutcome.status) }}
+                <span class="text-xs text-muted-foreground">
+                  {{ documentServiceDirty ? '保存请使用上方「保存」；当前草稿可直接测试。' : '修改服务地址或 Token 后可测试当前草稿。' }}
                 </span>
               </div>
-              <p v-if="testOutcome.message" class="mt-1 leading-relaxed opacity-90">{{ testOutcome.message }}</p>
-              <p v-if="testOutcome.code || testOutcome.request_id" class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] opacity-90">
-                <span v-if="testOutcome.code">错误码 <code class="font-mono">{{ testOutcome.code }}</code></span>
-                <span v-if="testOutcome.request_id">请求 ID <code class="font-mono [overflow-wrap:anywhere]">{{ testOutcome.request_id }}</code></span>
-              </p>
-            </div>
+
+              <div v-if="testError?.probe === DOCUMENT_SERVICE_PROBE" ref="serviceTestAlert" tabindex="-1" class="mt-3">
+                <Alert variant="destructive" class="[overflow-wrap:anywhere]">
+                  <AlertCircle aria-hidden="true" />
+                  <span>{{ testError.message }}</span>
+                </Alert>
+              </div>
+
+              <Alert
+                v-if="testOutcome?.probe === DOCUMENT_SERVICE_PROBE"
+                class="mt-3 break-words"
+                :variant="testOutcomeVariant"
+                role="status"
+              >
+                <div class="flex items-center gap-1.5 font-semibold">
+                  <CheckCircle2 v-if="isSuccessStatus(testOutcome.status)" :size="14" class="shrink-0 text-emerald-600" />
+                  <AlertCircle v-else :size="14" class="shrink-0 text-rose-500" />
+                  <span>
+                    通用文档解析服务 ·
+                    {{ testOutcome.mode === 'draft' ? '当前草稿' : '已保存设置' }} ·
+                    {{ resultStatus(testOutcome.status) }}
+                  </span>
+                </div>
+                <p v-if="testOutcome.message" class="mt-1 leading-relaxed opacity-90">{{ testOutcome.message }}</p>
+                <p v-if="testOutcome.code || testOutcome.request_id" class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs opacity-90">
+                  <span v-if="testOutcome.code">错误码 <code class="font-mono">{{ testOutcome.code }}</code></span>
+                  <span v-if="testOutcome.request_id">请求 ID <code class="font-mono [overflow-wrap:anywhere]">{{ testOutcome.request_id }}</code></span>
+                </p>
+              </Alert>
+            </Card>
           </section>
 
-          <!-- 独立「连接测试 / 配置测试」卡片（严格复刻 step_2_shot_1.png） -->
           <section
             v-if="TEST_LABELS[groupKey]"
-            class="settings-card"
             aria-labelledby="settings-test-title"
           >
-            <header class="settings-card__head !mb-3.5 !pb-3">
-              <div class="flex min-w-0 items-start gap-3">
-                <div class="settings-card__icon">
-                  <FlaskConical :size="16" />
+            <Card class="gap-0 overflow-visible p-4 sm:p-5">
+              <header class="settings-card__head">
+                <div class="flex min-w-0 items-start gap-3">
+                  <div class="settings-card__icon">
+                    <FlaskConical :size="16" />
+                  </div>
+                  <div class="min-w-0">
+                    <h2 id="settings-test-title" class="text-base font-semibold leading-snug">
+                      连接测试
+                    </h2>
+                    <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      使用当前有效配置或运行时草稿发送最小化连通校验，仅验证连接、鉴权与参数可用性。
+                    </p>
+                  </div>
                 </div>
-                <div class="min-w-0">
-                  <h2 id="settings-test-title" class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[#0f172a]">
-                    连接测试
-                  </h2>
-                  <p class="mt-0.5 text-[12px] leading-relaxed text-[#64748b]">
-                    使用当前有效配置或运行时草稿发送最小化连通校验，仅验证连接、鉴权与参数可用性。
-                  </p>
+              </header>
+
+              <div class="flex flex-wrap items-center gap-2.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  :disabled="testDisabled || (testMode === 'draft' && !testableDirty)"
+                  @click="runTest"
+                >
+                  <Sparkles v-if="groupKey === 'review_ai'" :size="14" class="text-[color:var(--color-primary)]" />
+                  <FlaskConical v-else :size="14" class="text-[color:var(--color-primary)]" />
+                  <span>{{ busy === 'test' ? '测试中…' : TEST_LABELS[groupKey] }}</span>
+                </Button>
+
+                <div class="relative inline-flex items-center">
+                  <label for="settings-test-mode" class="sr-only">测试配置来源</label>
+                  <SettingsSelect
+                    id="settings-test-mode"
+                    v-model="testMode"
+                    size="sm"
+                    :options="testModeOptions"
+                    :disabled="Boolean(busy)"
+                  />
                 </div>
-              </div>
-            </header>
 
-            <div class="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                class="settings-soft-btn"
-                :disabled="Boolean(busy) || (testMode === 'draft' && !testableDirty)"
-                @click="runTest"
-              >
-                <Sparkles v-if="groupKey === 'review_ai'" :size="14" class="text-[#2563eb]" />
-                <FlaskConical v-else :size="14" class="text-[#2563eb]" />
-                <span>{{ busy === 'test' ? '测试中…' : TEST_LABELS[groupKey] }}</span>
-              </button>
-
-              <div class="relative inline-flex items-center">
-                <label for="settings-test-mode" class="sr-only">测试配置来源</label>
-                <SettingsSelect
-                  id="settings-test-mode"
-                  v-model="testMode"
-                  size="sm"
-                  :options="testModeOptions"
-                  :disabled="Boolean(busy)"
-                />
-              </div>
-
-              <span
-                v-if="dirty && edits.some(({ field }) => settingsSection(field) !== 'live')"
-                class="text-[12px] text-[#64748b]"
-              >
-                草稿测试仅覆盖运行时设置，文件设置请先保存。
-              </span>
-            </div>
-
-            <div
-              v-if="testError && testError.probe !== DOCUMENT_SERVICE_PROBE"
-              ref="testAlert"
-              class="settings-alert mt-3"
-              role="alert"
-              tabindex="-1"
-            >
-              <div class="flex items-start gap-2">
-                <AlertCircle :size="15" class="mt-0.5 shrink-0 text-rose-500" />
-                <span>{{ testError.message }}</span>
-              </div>
-            </div>
-
-            <div
-              v-if="testOutcome && testOutcome.probe !== DOCUMENT_SERVICE_PROBE"
-              class="mt-3 break-words rounded-xl border px-3.5 py-2.5 text-xs"
-              :class="testOutcomeClass"
-              role="status"
-            >
-              <div class="flex items-center gap-1.5 font-semibold">
-                <CheckCircle2 v-if="isSuccessStatus(testOutcome.status)" :size="14" class="shrink-0 text-emerald-600" />
-                <AlertCircle v-else :size="14" class="shrink-0 text-rose-500" />
-                <span>
-                  {{ testOutcome.mode === 'draft' ? '当前运行时草稿' : '已保存设置' }} ·
-                  {{ testOutcome.sentMail ? '测试邮件' : TEST_LABELS[groupKey] }} ·
-                  {{ resultStatus(testOutcome.status) }}
+                <span
+                  v-if="dirty && edits.some(({ field }) => settingsSection(field) !== 'live')"
+                  class="text-xs text-muted-foreground"
+                >
+                  草稿测试仅覆盖运行时设置，文件设置请先保存。
                 </span>
               </div>
-              <p v-if="testOutcome.message" class="mt-1 leading-relaxed opacity-90">{{ testOutcome.message }}</p>
-            </div>
+
+              <div
+                v-if="testError && testError.probe !== DOCUMENT_SERVICE_PROBE"
+                ref="testAlert"
+                class="mt-3"
+                tabindex="-1"
+              >
+                <Alert variant="destructive">
+                  <AlertCircle aria-hidden="true" />
+                  <span>{{ testError.message }}</span>
+                </Alert>
+              </div>
+
+              <Alert
+                v-if="testOutcome && testOutcome.probe !== DOCUMENT_SERVICE_PROBE"
+                class="mt-3 break-words"
+                :variant="testOutcomeVariant"
+                role="status"
+              >
+                <div class="flex items-center gap-1.5 font-semibold">
+                  <CheckCircle2 v-if="isSuccessStatus(testOutcome.status)" :size="14" class="shrink-0 text-emerald-600" />
+                  <AlertCircle v-else :size="14" class="shrink-0 text-rose-500" />
+                  <span>
+                    {{ testOutcome.mode === 'draft' ? '当前运行时草稿' : '已保存设置' }} ·
+                    {{ testOutcome.sentMail ? '测试邮件' : TEST_LABELS[groupKey] }} ·
+                    {{ resultStatus(testOutcome.status) }}
+                  </span>
+                </div>
+                <p v-if="testOutcome.message" class="mt-1 leading-relaxed opacity-90">{{ testOutcome.message }}</p>
+              </Alert>
+            </Card>
           </section>
 
-          <!-- 邮件分组专属「发送测试」卡片（严格复刻 final_step_23.png 底部卡片） -->
-          <section v-if="groupKey === 'mail'" ref="mailTestForm" class="settings-card">
-            <header class="settings-card__head !mb-3.5 !pb-3">
-              <div class="flex min-w-0 items-start gap-3">
-                <div class="settings-card__icon">
-                  <Send :size="15" />
+          <section v-if="groupKey === 'mail'" aria-labelledby="settings-mail-title">
+            <Card class="gap-0 overflow-visible p-4 sm:p-5">
+              <header class="settings-card__head">
+                <div class="flex min-w-0 items-start gap-3">
+                  <div class="settings-card__icon">
+                    <Send :size="15" />
+                  </div>
+                  <div class="min-w-0">
+                    <h2 id="settings-mail-title" class="text-base font-semibold">发送测试</h2>
+                    <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      立即使用上方所选配置发送一封真实测试邮件，请填写部署允许的测试邮箱地址。
+                    </p>
+                  </div>
                 </div>
-                <div class="min-w-0">
-                  <h2 class="text-[16px] font-bold leading-snug tracking-[-0.01em] text-[#0f172a]">发送测试</h2>
-                  <p class="mt-0.5 text-[12px] leading-relaxed text-[#64748b]">
-                    立即使用上方所选配置发送一封真实测试邮件，请填写部署允许的测试邮箱地址。
-                  </p>
-                </div>
-              </div>
-            </header>
+              </header>
 
-            <div class="relative space-y-2.5">
-              <label for="settings-test-recipient" class="sr-only">测试收件地址</label>
-              <input
-                id="settings-test-recipient"
-                ref="recipientInput"
-                v-model.trim="recipient"
-                type="email"
-                required
-                placeholder="收件人邮箱，例如 operator@example.com"
-                class="settings-mail-input w-full"
-                :disabled="Boolean(busy)"
-                :aria-invalid="Boolean(recipientError)"
-                :aria-describedby="recipientError ? 'settings-recipient-error' : undefined"
-                autocomplete="off"
-              >
-              <div class="flex flex-wrap items-center gap-2.5">
-                <button type="button" class="settings-soft-btn" :disabled="Boolean(busy)" @click="sendTestMail">
-                  <Send :size="13" />
-                  <span>发送测试邮件</span>
-                </button>
-                <p v-if="recipientError" id="settings-recipient-error" class="text-xs font-medium text-rose-600">
-                  {{ recipientError }}
-                </p>
-              </div>
-            </div>
+              <Field class="gap-2.5" :data-invalid="Boolean(recipientError)">
+                <FieldLabel for="settings-test-recipient">测试收件地址</FieldLabel>
+                <Input
+                  id="settings-test-recipient"
+                  ref="recipientInput"
+                  v-model.trim="recipient"
+                  type="email"
+                  required
+                  placeholder="收件人邮箱，例如 operator@example.com"
+                  :disabled="Boolean(busy)"
+                  :aria-invalid="Boolean(recipientError)"
+                  :aria-describedby="recipientError ? 'settings-recipient-error' : undefined"
+                  autocomplete="off"
+                />
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <Button type="button" variant="outline" :disabled="testDisabled" @click="sendTestMail">
+                    <Send :size="13" />
+                    <span>发送测试邮件</span>
+                  </Button>
+                  <FieldError v-if="recipientError" id="settings-recipient-error">{{ recipientError }}</FieldError>
+                </div>
+              </Field>
+            </Card>
           </section>
           <!-- 审核与任务分组专属「报告材料覆盖联动映射」维护卡片 -->
           <CoverageMapCard v-if="groupKey === 'review'" />
@@ -602,7 +602,7 @@
     <Teleport to="body">
       <dialog
         ref="historyDialog"
-        class="settings-history m-0 ml-auto h-dvh max-h-none w-full max-w-xl border-0 border-l border-slate-200/85 bg-white p-0 text-slate-800 shadow-2xl"
+        class="overlay-enter settings-history m-0 ml-auto h-dvh max-h-none w-full max-w-xl border-0 border-l border-slate-200/85 bg-white p-0 text-slate-800 shadow-2xl"
         aria-labelledby="settings-history-title"
         @click.self="closeHistory"
       >
@@ -614,26 +614,25 @@
               </div>
               <div>
                 <div class="flex items-center gap-2">
-                  <h2 id="settings-history-title" class="text-[16px] font-bold text-[#0f172a]">修改历史</h2>
-                  <span v-if="history" class="num rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                    共 {{ history.total }} 条
-                  </span>
+                  <h2 id="settings-history-title" class="text-[16px] font-bold text-[color:var(--color-ink)]">修改历史</h2>
+                  <Badge v-if="history" variant="neutral" class="num">共 {{ history.total }} 条</Badge>
                 </div>
-                <p class="text-[12px] text-[#64748b]">追踪页面设置与 .env 文件的变更审计记录</p>
+                <p class="text-xs text-muted-foreground">追踪页面设置与 .env 文件的变更审计记录</p>
               </div>
             </div>
-            <button
+            <Button
               type="button"
-              class="settings-text-btn !size-8 !justify-center !p-0"
+              variant="ghost"
+              size="icon"
               aria-label="关闭修改历史"
               autofocus
               @click="closeHistory"
             >
               <X :size="17" />
-            </button>
+            </Button>
           </header>
 
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-[#f8fafc] px-5 py-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-[color:var(--color-canvas)] px-5 py-2.5">
             <div class="relative inline-flex items-center">
               <label for="settings-history-group" class="sr-only">分组筛选</label>
               <SettingsSelect
@@ -645,21 +644,21 @@
                 @change="showHistoryPage(0)"
               />
             </div>
-            <button type="button" class="settings-soft-btn" :disabled="historyLoading" @click="showHistoryPage(historyOffset)">
-              <RefreshCw :size="13" :class="historyLoading && 'animate-spin'" />
+            <Button type="button" variant="outline" :disabled="historyLoading" @click="showHistoryPage(historyOffset)">
+              <RefreshCw aria-hidden="true" />
               <span>刷新</span>
-            </button>
+            </Button>
           </div>
 
           <div class="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-5">
             <div v-if="historyLoading" class="space-y-2.5" role="status" aria-label="正在读取修改历史">
-              <div v-for="n in 4" :key="n" class="loading-pulse h-20 rounded-xl" />
+              <Skeleton v-for="n in 4" :key="n" class="h-20 rounded-xl" />
             </div>
 
-            <div v-else-if="historyError" class="settings-alert flex items-center justify-between gap-2" role="alert">
+            <Alert v-else-if="historyError" variant="destructive" class="flex items-center justify-between gap-2">
               <span>{{ historyError }}</span>
-              <button type="button" class="settings-soft-btn" @click="showHistoryPage(historyOffset)">重试</button>
-            </div>
+              <Button type="button" variant="outline" @click="showHistoryPage(historyOffset)">重试</Button>
+            </Alert>
 
             <template v-else-if="history">
               <div v-if="!history.items.length" class="settings-note justify-center py-8">
@@ -670,14 +669,14 @@
                 <li
                   v-for="item in history.items"
                   :key="item.id"
-                  class="rounded-xl border border-slate-200/80 bg-[#f8fafc]/70 p-3.5 [overflow-wrap:anywhere]"
+                  class="rounded-xl border border-slate-200/80 bg-[color:var(--color-canvas)]/70 p-3.5 [overflow-wrap:anywhere]"
                 >
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="source-tag-inline">{{ groupLabel(item.group) }}</span>
-                      <span class="text-[13px] font-semibold text-[#0f172a]">{{ historyAction(item.action) }}</span>
+                      <Badge variant="info">{{ groupLabel(item.group) }}</Badge>
+                      <span class="text-sm font-semibold text-[color:var(--color-ink)]">{{ historyAction(item.action) }}</span>
                     </div>
-                    <time class="num text-[11.5px] text-[#64748b]" :datetime="item.created_at">
+                    <time class="num text-xs text-muted-foreground" :datetime="item.created_at">
                       {{ historyDate(item.created_at) }}
                     </time>
                   </div>
@@ -685,12 +684,12 @@
                     <code
                       v-for="keyName in item.keys"
                       :key="keyName"
-                      class="rounded-md border border-slate-200/80 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-600"
+                      class="rounded-md border border-slate-200/80 bg-white px-1.5 py-0.5 font-mono text-xs text-slate-600"
                     >
                       {{ keyName }}
                     </code>
                   </div>
-                  <p class="mt-2 text-[11.5px] text-[#64748b]">
+                  <p class="mt-2 text-xs text-muted-foreground">
                     {{ settingsSourceLabel(item.source) }}<span v-if="item.client"> · {{ item.client }}</span>
                   </p>
                 </li>
@@ -700,28 +699,28 @@
 
           <footer
             v-if="history && history.total > SETTINGS_HISTORY_LIMIT"
-            class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 bg-[#f8fafc] px-5 py-3 text-xs text-slate-600"
+            class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 bg-[color:var(--color-canvas)] px-5 py-3 text-xs text-slate-600"
           >
             <span class="num">
               第 {{ historyOffset + 1 }}–{{ Math.min(historyOffset + SETTINGS_HISTORY_LIMIT, history.total) }} 条，共 {{ history.total }} 条
             </span>
             <div class="flex items-center gap-2">
-              <button
+              <Button
                 type="button"
-                class="settings-soft-btn"
+                variant="outline"
                 :disabled="historyOffset === 0 || historyLoading"
                 @click="showHistoryPage(historyOffset - SETTINGS_HISTORY_LIMIT)"
               >
                 上一页
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                class="settings-soft-btn"
+                variant="outline"
                 :disabled="historyOffset + SETTINGS_HISTORY_LIMIT >= history.total || historyLoading"
                 @click="showHistoryPage(historyOffset + SETTINGS_HISTORY_LIMIT)"
               >
                 下一页
-              </button>
+              </Button>
             </div>
           </footer>
         </div>
@@ -752,6 +751,13 @@ import {
   Sparkles,
   X,
 } from 'lucide-vue-next'
+import { Alert } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import SettingsField from './SettingsField.vue'
 import AssetHandoffSettings from './AssetHandoffSettings.vue'
 import SettingsSelect from './SettingsSelect.vue'
@@ -799,7 +805,7 @@ const GROUP_FULL_DESC = {
   review_ai: '用于材料提取、语义核查与报告摘要，保存后立即生效。',
   mail: '配置发信 SMTP 服务器、端口加密方式与登录凭据。',
   notifications: '控制审核完成或人工确认通过后的邮件通知投递策略。',
-  document_tools: '配置通用文档解析服务的内网地址与访问 Token，保存后立即生效；仅切换协议且目标不变时可沿用已保存的 Token。',
+  document_tools: '配置解析服务的内网地址与访问 Token。仅切换协议且目标不变时可沿用页面保存的 Token。',
   review: '控制单任务并发、上传体积上限、ZIP 文件名编码与超时保护。',
   deployment: '管理服务监听地址、数据存储目录与 PostgreSQL 连接参数。',
 }
@@ -835,7 +841,7 @@ const testMode = ref('saved')
 const serviceTestMode = ref('saved')
 const recipient = ref('')
 const recipientInput = ref(null)
-const mailTestForm = ref(null)
+const searchInput = ref(null)
 const saveAlert = ref(null)
 const testAlert = ref(null)
 const serviceTestAlert = ref(null)
@@ -885,6 +891,33 @@ const historyGroupOptions = computed(() => [
   ...Object.keys(SETTINGS_GROUPS).map((key) => ({ value: key, label: groupLabel(key) })),
 ])
 const pendingFields = computed(() => group.value?.fields.filter(settingsPending).length ?? 0)
+const pendingAction = computed(() => {
+  const actions = group.value?.fields.filter(settingsPending).map(field => field.apply_action) || []
+  const restart = actions.some(action => action === 'restart' || action === 'restart_and_rebuild')
+  const rebuild = actions.some(action => action === 'rebuild' || action === 'restart_and_rebuild')
+  return restart && rebuild ? ' · 需重启并重建' : restart ? ' · 需重启' : rebuild ? ' · 需重建' : ''
+})
+const sourceCounts = computed(() => {
+  const counts = new Map()
+  for (const field of group.value?.fields ?? []) {
+    if (field.status === 'deprecated') continue
+    const label = settingsFieldReadOnly(field) ? '部署托管' : settingsSourceLabel(field.source)
+    counts.set(label, (counts.get(label) || 0) + 1)
+  }
+  return counts
+})
+const hasTest = computed(() => Boolean(TEST_LABELS[props.groupKey] || (props.groupKey === 'document_tools' && serviceFields.value.length)))
+const testDisabled = computed(() => Boolean(busy.value || saveError.value?.conflict))
+const lastTest = computed(() => {
+  const result = testOutcome.value || testError.value
+  return result?.group === props.groupKey && result.receivedAt ? result : null
+})
+const testPassed = computed(() => isSuccessStatus(testOutcome.value?.status))
+const testTarget = computed(() => {
+  if (lastTest.value?.probe === DOCUMENT_SERVICE_PROBE) return '文档服务连接'
+  if (lastTest.value?.sentMail) return '测试邮件'
+  return props.groupKey === 'mail' ? 'SMTP 连接' : '审核 AI 连接'
+})
 const totalPendingCount = computed(() => (settings.value?.groups ?? []).reduce((sum, item) => sum + item.fields.filter(settingsPending).length, 0))
 const deploymentMode = computed(() => settingsDeploymentMode(settings.value))
 const managedFields = computed(() => (group.value?.fields ?? []).filter(settingsFieldReadOnly))
@@ -949,13 +982,11 @@ const sections = computed(() => Object.keys(SECTION_TITLES).flatMap((key) => {
   return [{ key, title: SECTION_TITLES[key], blocks }]
 }))
 
-const testOutcomeClass = computed(() => {
+const testOutcomeVariant = computed(() => {
   const status = testOutcome.value?.status
-  if (isSuccessStatus(status)) return 'border-[#a7f3d0] bg-[#ecfdf5] text-[#047857]'
-  if (['pending', 'not_configured', 'invalid_config', 'busy', 'unsupported'].includes(status)) {
-    return 'border-[#fde68a] bg-[#fffbeb] text-[#b45309]'
-  }
-  return 'border-[#fecaca] bg-[#fef2f2] text-[#dc2626]'
+  if (isSuccessStatus(status)) return 'success'
+  if (['pending', 'not_configured', 'invalid_config', 'busy', 'unsupported'].includes(status)) return 'warning'
+  return 'destructive'
 })
 
 watch(dirty, (value) => emit('dirty', value), { flush: 'sync' })
@@ -984,8 +1015,8 @@ watch(testError, (error) => {
   }
 })
 watch(recipient, () => {
-  if (testError.value?.fields.recipient) testError.value = null
-  if (testOutcome.value?.sentMail && testOutcome.value.status === 'invalid_recipient') testOutcome.value = null
+  if (testError.value?.sentMail || testError.value?.fields.recipient) testError.value = null
+  if (testOutcome.value?.sentMail) testOutcome.value = null
 })
 watch(recipientError, async (error) => {
   if (!error) return
@@ -1038,11 +1069,10 @@ function groupDotTitle(key) {
   if (key === 'asset_handoff' && handoffEnabled.value === null) return '打开查看联动状态'
   const p = groupPendingCount(key)
   if (p > 0) return `${p} 项部署变更待生效`
-  return groupDotClass(key) === 'is-on' ? '已启用或就绪' : '未启用或待配置'
+  return groupDotClass(key) === 'is-on' ? '已配置' : '未启用或待配置'
 }
 
-function sectionDescription(sectionKey, sIndex) {
-  if (sIndex === 0 && sections.value.length === 1) return GROUP_FULL_DESC[props.groupKey] || ''
+function sectionDescription(sectionKey) {
   if (sectionKey === 'live') return GROUP_FULL_DESC[props.groupKey] || '保存后立即在运行时生效。'
   if (sectionKey === 'standby') return '当前由服务器环境变量接管，此处保存仅写入 .env 备用值。'
   return '保存到后端 .env。进程环境变量优先，前端和构建参数需在部署端同步修改。'
@@ -1093,6 +1123,11 @@ async function focusError(error, alert) {
   alert.value?.focus()
 }
 
+function clearSearch() {
+  search.value = ''
+  searchInput.value?.focus()
+}
+
 async function openMatch({ group: matchGroup, field }) {
   if (matchGroup.key !== props.groupKey) {
     emit('select-group', matchGroup.key)
@@ -1122,6 +1157,13 @@ function handleFieldChange(key, change) {
 
 function restoreServicePair() {
   for (const field of serviceRestorableFields.value) setDraft(field.key, { action: 'restore_file' })
+}
+
+function focusTest() {
+  const title = props.groupKey === 'document_tools' ? 'settings-document-service-test-title' : 'settings-test-title'
+  const section = document.getElementById(title)?.closest('section')
+  section?.scrollIntoView({ block: 'nearest' })
+  section?.querySelector('button:not(:disabled)')?.focus({ preventScroll: true })
 }
 
 function runTest() {
@@ -1169,108 +1211,65 @@ function closeHistory() {
 </script>
 
 <style scoped>
-/* 外层轻磨砂玻璃大卡片（对齐 .glass-page-view.settings-page） */
-.settings-shell {
-  padding: 20px 24px 22px;
-  border-radius: 20px;
-  background: rgba(255, 255, 255, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.85);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 18px 40px -24px rgba(15, 23, 42, 0.2);
-}
-
 .settings-header-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 12px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid rgba(226, 232, 240, 0.85);
+  gap: 0.75rem;
 }
 
 .settings-workbench {
-  margin-top: 16px;
+  margin-top: 1rem;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: 1rem;
   align-items: start;
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 64rem) {
   .settings-workbench {
-    grid-template-columns: 224px minmax(0, 1fr);
-    gap: 18px;
+    grid-template-columns: 14rem minmax(0, 1fr);
   }
 }
 
-/* 左侧粘性二级导航（对齐 .settings-subnav） */
 .settings-subnav {
   position: sticky;
-  top: 16px;
-  padding: 10px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(226, 232, 240, 0.85);
+  top: 1rem;
+  padding: 0.625rem;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
+  border: 1px solid var(--color-hair);
 }
 
-.settings-subnav__item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 9px 10px;
-  border-radius: 12px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: #334155;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-.settings-subnav__item:hover:not(:disabled):not(.is-active) {
-  background: #f1f5f9;
-  color: #0f172a;
-}
-
-.settings-subnav__item.is-active {
-  background: #eff6ff;
-  border-color: #bfdbfe;
-  color: #1e40af;
+.settings-subnav__item[aria-current="page"] {
+  background: var(--color-primary-soft);
+  border-color: var(--color-primary-border);
+  color: var(--color-primary-active);
 }
 
 .settings-subnav__icon {
-  flex-shrink: 0;
-  color: #475569;
+  color: var(--color-muted);
 }
 
-.settings-subnav__item.is-active .settings-subnav__icon {
-  color: #2563eb;
+.settings-subnav__item[aria-current="page"] .settings-subnav__icon {
+  color: var(--color-primary);
 }
 
 .settings-subnav__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
   flex-shrink: 0;
+  background: var(--color-hair-strong);
 }
 
 .settings-subnav__dot.is-on {
-  background: #10b981;
+  background: var(--color-ok);
 }
 
 .settings-subnav__dot.is-warn {
-  background: #f59e0b;
-}
-
-.settings-subnav__dot.is-off {
-  background: rgba(148, 163, 184, 0.65);
-}
-
-/* 右侧独立轻量配置卡片（对齐 .settings-card） */
-.settings-card {
-  border-radius: 16px;
-  padding: 18px 20px;
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid rgba(226, 232, 240, 0.85);
+  background: var(--color-warn);
 }
 
 .settings-shell :deep(.settings-card__head) {
@@ -1278,28 +1277,28 @@ function closeHistory() {
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 13px;
-  margin-bottom: 15px;
-  border-bottom: 1px solid rgba(241, 245, 249, 0.95);
+  gap: 0.75rem;
+  padding-bottom: 1rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--color-hair);
 }
 
-.settings-shell :deep(.settings-card__icon) {
+.settings-shell :deep(.settings-card__icon),
+.settings-history .settings-card__icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 2rem;
+  height: 2rem;
   flex-shrink: 0;
-  border-radius: 8px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #2563eb;
+  border-radius: var(--radius-ctl);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 .settings-subpanel {
-  border-top: 1px solid rgba(241, 245, 249, 0.95);
-  padding-top: 12px;
+  border-top: 1px solid var(--color-hair);
+  padding-top: 0.75rem;
 }
 
 .settings-subpanel > summary::-webkit-details-marker {
@@ -1309,191 +1308,14 @@ function closeHistory() {
 .settings-note {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  border: 1px dashed rgba(226, 232, 240, 0.95);
-  background: rgba(248, 250, 252, 0.6);
-  font-size: 12px;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--color-hair);
+  background: var(--color-canvas);
+  font-size: 0.8125rem;
   line-height: 1.55;
-  color: #64748b;
-}
-
-/* 顶部/卡片胶囊标签（对齐 .app-tag） */
-.app-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 9px;
-  border-radius: 9999px;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.app-pill--ok {
-  background: #ecfdf5;
-  color: #047857;
-}
-
-.app-pill--warn {
-  background: #fffbeb;
-  color: #b45309;
-}
-
-.app-pill--blue {
-  background: #eff6ff;
-  color: #2563eb;
-}
-
-.app-pill--muted {
-  background: #f1f5f9;
-  color: #64748b;
-}
-
-.source-tag-inline {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 9999px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  font-size: 11px;
-  font-weight: 500;
-  color: #2563eb;
-}
-
-/* 按钮体系（严格复刻 32px 高、8px 圆角） */
-.settings-shell :deep(.settings-primary-btn) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: #2563eb;
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background-color 140ms ease, opacity 140ms ease;
-}
-
-.settings-shell :deep(.settings-primary-btn:hover:not(:disabled)) {
-  background: #1d4ed8;
-}
-
-.settings-shell :deep(.settings-primary-btn:disabled) {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.settings-shell :deep(.settings-soft-btn) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid rgba(226, 232, 240, 0.9);
-  background: rgba(255, 255, 255, 0.94);
-  color: #334155;
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-.settings-shell :deep(.settings-soft-btn:hover:not(:disabled)) {
-  background: #f8fafc;
-  color: #0f172a;
-}
-
-.settings-shell :deep(.settings-soft-btn:disabled) {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.settings-text-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 8px;
-  border-radius: 8px;
-  border: 0;
-  background: transparent;
-  color: #475569;
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-.settings-text-btn:hover:not(:disabled) {
-  background: #f1f5f9;
-  color: #0f172a;
-}
-
-.settings-text-btn:disabled {
-  opacity: 0.4;
-}
-
-/* 顶部搜索与测试下拉 */
-.settings-search-input {
-  height: 32px;
-  border: 1px solid rgba(226, 232, 240, 0.9);
-  border-radius: 8px;
-  background: #f8fafc;
-  color: #0f172a;
-  font-size: 12.5px;
-  transition: background-color 140ms ease, box-shadow 140ms ease;
-}
-
-.settings-search-input::placeholder {
-  color: #94a3b8;
-}
-
-.settings-search-input:focus {
-  background: #ffffff;
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
-  outline: none;
-}
-
-.settings-mail-input {
-  height: 36px;
-  padding: 0 11px;
-  border-radius: 8px;
-  border: 1px solid rgba(226, 232, 240, 0.95);
-  background: #ffffff;
-  color: #0f172a;
-  font-size: 13.5px;
-}
-
-.settings-mail-input::placeholder {
-  color: #94a3b8;
-}
-
-.settings-mail-input:focus {
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
-  outline: none;
-}
-
-.settings-alert {
-  overflow-wrap: anywhere;
-  border: 1px solid #fecaca;
-  border-radius: 12px;
-  background: #fef2f2;
-  padding: 10px 14px;
-  color: #dc2626;
-  font-size: 13px;
+  color: var(--color-muted);
 }
 
 .settings-history {
@@ -1501,7 +1323,6 @@ function closeHistory() {
 }
 
 .settings-history::backdrop {
-  background-color: rgba(15, 23, 42, 0.25);
-  backdrop-filter: blur(2px);
+  background-color: var(--color-overlay);
 }
 </style>

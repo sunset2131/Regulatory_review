@@ -1,202 +1,162 @@
 <template>
-  <div class="flex min-w-0 flex-col gap-5">
-    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <StatCard
-        title="在管系统"
-        caption="累计登记台账"
-        :value="stats.systems"
-        unit="个"
-        :icon="Layers"
-        tone="primary"
-        hint="按登记的系统身份归集"
-        clickable
-        action-hint="全部台账"
-        @click="$emit('drill-systems', {})"
-      />
-      <StatCard
-        title="已通过"
-        caption="整体审核通过"
-        :value="stats.passed"
-        unit="个"
-        :icon="CircleCheck"
-        tone="ok"
-        :badge="stats.passRateText"
-        badge-tone="ok"
-        :hint="`通过率 ${stats.passRateText}`"
-        clickable
-        action-hint="筛选通过"
-        @click="$emit('drill-systems', { status: 'passed' })"
-      />
-      <StatCard
-        title="待整改"
-        caption="整体审核未通过"
-        :value="stats.failed"
-        unit="个"
-        :icon="TriangleAlert"
-        tone="bad"
-        :badge="stats.failed ? '需复审' : '全部通过'"
-        :badge-tone="stats.failed ? 'bad' : 'ok'"
-        hint="可发起定向复审或人工确认"
-        clickable
-        action-hint="筛选待整改"
-        @click="$emit('drill-systems', { status: 'failed' })"
-      />
-      <StatCard
-        title="平均分"
-        caption="各系统整体均分"
-        :value="stats.avgScore"
-        :icon="Gauge"
-        tone="violet"
-        hint="满分 100"
-        clickable
-        action-hint="低分优先"
-        @click="$emit('drill-systems', { sortBy: 'score', sortDir: 'asc' })"
-      />
-    </div>
+  <div class="overview flex min-w-0 flex-col gap-4">
+    <section class="flex min-w-0 flex-col gap-4" aria-label="审核统计">
+      <div class="overview-heading grid items-center gap-2">
+        <h1 class="page-title">审核工作台</h1>
+        <Button variant="ghost" size="sm" class="queue-link min-w-0 text-left whitespace-normal text-balance" title="查看审核任务" @click="$emit('go', 'tasks')">
+          <ListChecks data-icon="inline-start" aria-hidden="true" />
+          <span>处理中 <strong class="num">{{ queueUnknown ? '—' : activeTasks.length }}</strong> 项任务</span>
+          <span v-if="queueUnknown" class="text-muted-foreground">{{ activeError ? '队列读取失败' : '正在加载队列' }}</span>
+          <span v-else-if="activeTasks.length" class="num text-muted-foreground">审核中 {{ running }} · 排队 {{ queued }}</span>
+          <ChevronRight data-icon="inline-end" aria-hidden="true" />
+        </Button>
+        <Button variant="outline" size="sm" aria-label="查看交维总进度" @click="$emit('go', 'milestones')">
+          <ListFilter data-icon="inline-start" aria-hidden="true" />
+          <span><span class="progress-verb">查看</span>交维总进度</span>
+          <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
+        </Button>
+      </div>
+      <div class="metrics grid min-w-0 gap-4">
+        <StatCard title="在管系统" caption="累计登记台账" :value="count(stats.total)" unit="个系统" :icon="Layers" tone="info"
+          action="全部台账" hint="查看全部系统" :disabled="unavailable" @click="$emit('drill-systems', {})">
+          已审核 {{ lists.recent.ordered.length }} 个系统
+        </StatCard>
+        <StatCard title="已通过" caption="整体审核通过" :value="count(stats.passed)" unit="个系统" :icon="CircleCheck" tone="ok"
+          :badge="stats.total ? formatPercent(stats.passed / stats.total) : ''" badge-label="通过率"
+          action="筛选通过" hint="查看通过的系统" :disabled="unavailable" @click="$emit('drill-systems', { status: 'passed' })">
+          {{ stats.total ? '按最新结论统计' : '通过率 —' }}
+        </StatCard>
+        <StatCard title="待整改" caption="整体审核未通过" :value="count(stats.failed)" unit="个系统" :icon="TriangleAlert"
+          :tone="stats.failed ? 'bad' : 'neutral'" :badge="stats.failed ? '需处理' : ''"
+          action="筛选待整改" hint="查看未通过的系统" :disabled="unavailable" @click="$emit('drill-systems', { status: 'failed' })">
+          {{ stats.failed ? '可复审或人工确认' : '暂无待整改系统' }}
+        </StatCard>
+        <StatCard title="平均分" caption="各系统整体均分" :value="count(stats.avgScore)" unit="分" :icon="Gauge" tone="violet"
+          action="低分优先" hint="按系统均分从低到高查看" :disabled="unavailable" @click="$emit('drill-systems', { sortBy: 'score', sortDir: 'asc' })">
+          计入 {{ stats.scored }} 个系统
+        </StatCard>
+      </div>
+    </section>
 
-    <!-- 两列等高：左列「审核任务 + 最新结论」，右列「最近系统」与之等高；
-         xl 及以上固定高度，列表超出后内部滚动，避免任意一侧突出。 -->
-    <div class="grid min-w-0 grid-cols-1 gap-5 xl:h-[600px] xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-      <div class="flex min-h-0 min-w-0 flex-col gap-5">
-        <AppCard title="审核任务" subtitle="排队与最近完成" class="min-h-0 flex-1" body-class="min-h-0 max-h-[480px] flex-1 overflow-y-auto p-0 xl:max-h-none">
+    <div class="overview-content grid min-w-0 items-start gap-4">
+      <div class="flex min-w-0 flex-col gap-4">
+        <Alert v-if="systemsError" variant="destructive">
+          <AlertCircle aria-hidden="true" />
+          <AlertTitle>系统数据加载失败</AlertTitle>
+          <AlertDescription>
+            {{ systemsError }}
+            <Button variant="outline" size="sm" class="mt-2 w-fit" :disabled="systemsLoading" aria-label="重新加载系统" @click="$emit('refresh-systems')">重试</Button>
+          </AlertDescription>
+        </Alert>
+        <Card v-else-if="systemsLoading && !systems.length" class="gap-0 py-0">
+          <SkeletonList :rows="5" height="4.25rem" />
+        </Card>
+        <Card v-else-if="!systems.length">
+          <EmptyState :icon="Layers" title="还没有系统" hint="投递纳管材料后即可建立登记簿。" />
+        </Card>
+        <ReviewQueue v-else :lists="lists" :group="group"
+          @choose="$emit('choose', $event)" @turn="$emit('turn', group, $event)"
+          @visit="$emit('visit', $event)" @drill-systems="$emit('drill-systems', $event)" />
+      </div>
+      <div class="flex min-w-0 flex-col gap-4">
+        <AppCard title="审核任务" data-workbench="tasks" body-class="p-0">
           <template #actions>
-            <button type="button" class="btn h-8 px-2.5 text-xs" @click="$emit('go', 'tasks')">查看全部</button>
+            <Button variant="ghost" size="sm" aria-label="查看全部任务" @click="$emit('go', 'tasks')">
+              全部任务 <ArrowRight data-icon="inline-end" aria-hidden="true" />
+            </Button>
           </template>
           <TaskMiniList
-            :active-tasks="activeTasks"
-            :recent-tasks="recentTasks"
-            :error="tasksError"
-            :loading="tasksLoading"
-            @view-report="$emit('view-task-report', $event)"
-            @refresh="$emit('refresh-tasks')"
+            :active-tasks="activeTasks" :recent-tasks="recentTasks"
+            :active-error="activeError" :recent-error="recentError" :terminal-error="terminalError"
+            :active-loading="activeLoading" :recent-loading="recentLoading"
+            @view-report="$emit('view-task-report', $event)" @refresh="$emit('refresh-tasks')"
           />
         </AppCard>
-
-        <AppCard title="最新结论" class="shrink-0" :subtitle="latestSystem ? latestSystem.display_name || latestSystem.system_name : '尚未选择系统'">
-          <div v-if="systemsLoading && !latestSystem" class="space-y-3">
-            <div class="loading-pulse h-10 rounded-[var(--radius-ctl)]" />
-            <div class="loading-pulse h-10 rounded-[var(--radius-ctl)]" />
-          </div>
-          <div v-else-if="!latestSystem" class="py-6">
-            <EmptyState :icon="ClipboardCheck" title="暂无审核结论" hint="上传材料完成审核后在此展示最新综合结论。" />
-          </div>
-          <div v-else class="flex flex-col gap-3">
-            <div class="flex items-center gap-4 rounded-xl border border-slate-100 bg-white/70 p-3 shadow-2xs">
-              <IconChip :icon="overallStatus(latestSystem) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(latestSystem) === 'passed' ? 'ok' : 'bad'" size="lg" />
-              <div class="min-w-0 flex-1">
-                <p class="text-base font-bold" :class="overallStatus(latestSystem) === 'passed' ? 'text-emerald-600' : 'text-rose-500'">
-                  {{ overallStatus(latestSystem) === 'passed' ? '整体审核已通过' : '整体审核未通过' }}
-                </p>
-                <p class="mt-0.5 text-xs text-slate-500">{{ domainLabel(latestSystem) }} · 均分 {{ formatScore(overallScore(latestSystem)) }} 分 · 累计 {{ latestSystem.run_count || 1 }} 轮</p>
-              </div>
-              <button
-                type="button"
-                class="btn h-8 shrink-0 px-2.5 text-xs"
-                @click="$emit('quick-view', latestSystem, recentSystems)"
-              >
-                <Eye class="h-3.5 w-3.5 text-slate-500" />
-                <span>快览</span>
-              </button>
-            </div>
-            <button
-              type="button"
-              class="group flex w-full items-center justify-between rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/80 px-4 py-2.5 text-left transition-all duration-150 hover:border-slate-300 hover:bg-white hover:shadow-xs"
-              @click="$emit('open-system', latestSystem)"
-            >
-              <span class="text-sm font-semibold text-slate-800">查看该系统审核报告详情</span>
-              <ArrowRight class="h-4 w-4 text-slate-400 transition-transform duration-150 group-hover:translate-x-1 group-hover:text-blue-600" />
-            </button>
-          </div>
+        <AppCard v-if="rates.length" body-class="px-4 py-3">
+          <template #header>
+            <CardTitle>材料域通过率</CardTitle>
+          </template>
+          <template #actions>
+            <span class="text-xs text-muted-foreground">通过 / 已审核系统</span>
+          </template>
+          <ul class="flex flex-col gap-3" aria-label="材料域通过率">
+            <li v-for="{ domain, passed, total } in rates" :key="domain"
+              class="num grid grid-cols-[3.5rem_minmax(0,1fr)_auto_3rem] items-center gap-2 text-sm">
+              <span class="font-medium">{{ reviewDomainLabel(domain) }}</span>
+              <Progress :model-value="passed" :max="total" :aria-label="reviewDomainLabel(domain) + '通过率'" />
+              <span class="text-right text-xs text-muted-foreground">{{ passed }} / {{ total }}</span>
+              <strong class="text-right">{{ formatPercent(passed / total) }}</strong>
+            </li>
+          </ul>
         </AppCard>
       </div>
-
-      <AppCard title="最近系统" subtitle="按最近审核时间排序" class="min-h-0 min-w-0" body-class="min-h-0 max-h-[480px] flex-1 overflow-y-auto p-0 xl:max-h-none">
-        <template #actions>
-          <button type="button" class="btn h-8 px-2.5 text-xs" @click="$emit('go', 'systems')">查看全部</button>
-        </template>
-        <SkeletonList v-if="systemsLoading && !systems.length" :rows="5" height="3.5rem" />
-        <div v-else-if="!systems.length" class="px-5 py-10">
-          <EmptyState :icon="Layers" title="还没有系统" hint="投递第一份交维材料 ZIP，即可建立台账。" />
-        </div>
-        <ul v-else class="divide-hair">
-          <li v-for="system in recentSystems" :key="system.id" class="group/row flex items-center gap-1 pr-3 transition-colors hover:bg-slate-50/80">
-            <button type="button" class="row min-w-0 flex-1 flex-wrap text-left" @click="$emit('open-system', system)">
-              <IconChip :icon="overallStatus(system) === 'passed' ? CircleCheck : TriangleAlert" :tone="overallStatus(system) === 'passed' ? 'ok' : 'bad'" size="sm" />
-              <span class="min-w-0 flex-1">
-                <span class="flex items-center gap-2">
-                  <span class="truncate text-sm font-semibold text-[color:var(--color-ink)]">{{ system.display_name || system.system_name }}</span>
-                  <span class="badge bg-[#f1f3f6] text-[color:var(--color-muted)]">{{ domainLabel(system) }}</span>
-                </span>
-                <span class="mt-0.5 block truncate text-xs text-[color:var(--color-muted)]">
-                  已审核 {{ system.run_count || 0 }} 轮 · 最近一轮 {{ formatDate(system.latest_review_at) }}
-                </span>
-              </span>
-              <span class="flex shrink-0 flex-col items-end gap-1 max-sm:w-full max-sm:flex-row max-sm:items-center max-sm:justify-between max-sm:pl-12">
-                <StatusBadge :status="overallStatus(system)" />
-                <span class="whitespace-nowrap text-[0.68rem] text-[color:var(--color-muted)]">
-                  整体均分 <span class="num font-semibold text-[color:var(--color-ink-soft)]">{{ formatScore(overallScore(system)) }}</span>
-                </span>
-              </span>
-            </button>
-            <button
-              type="button"
-              class="btn h-7 shrink-0 px-2 text-[0.72rem] text-slate-600 opacity-85 hover:text-blue-700 group-hover/row:opacity-100"
-              title="右侧快览该系统检查摘要"
-              @click.stop="$emit('quick-view', system, recentSystems)"
-            >
-              <Eye class="h-3.5 w-3.5" />
-              <span>快览</span>
-            </button>
-          </li>
-        </ul>
-      </AppCard>
     </div>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
-import { ArrowRight, CircleCheck, ClipboardCheck, Eye, Gauge, Layers, TriangleAlert } from 'lucide-vue-next'
+import { AlertCircle, ArrowRight, ArrowUpRight, ChevronRight, CircleCheck, Gauge, Layers, ListChecks, ListFilter, TriangleAlert } from 'lucide-vue-next'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Card, CardTitle } from '@/components/ui/card'
 import AppCard from '../ui/AppCard.vue'
 import StatCard from '../ui/StatCard.vue'
-import IconChip from '../ui/IconChip.vue'
-import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
 import SkeletonList from '../ui/SkeletonList.vue'
 import TaskMiniList from '../tasks/TaskMiniList.vue'
-import { domainLabel, formatDate, formatPercent, formatScore, overallScore, overallStatus } from '../../lib/format'
+import { Progress } from '@/components/ui/progress'
+import ReviewQueue from './ReviewQueue.vue'
+import { formatPercent, reviewDomainLabel } from '../../lib/format'
+import { systemOverview } from './overviewData'
+import { domainPassRates } from './workbench'
 
 const props = defineProps({
   systems: { type: Array, default: () => [] },
+  group: { type: String, required: true },
+  lists: { type: Object, required: true },
   activeTasks: { type: Array, default: () => [] },
   recentTasks: { type: Array, default: () => [] },
-  tasksError: { type: String, default: '' },
-  tasksLoading: { type: Boolean, default: false },
-  systemsLoading: { type: Boolean, default: false },
+  activeError: String,
+  recentError: String,
+  terminalError: String,
+  activeLoading: Boolean,
+  recentLoading: Boolean,
+  systemsError: String,
+  systemsLoading: Boolean,
 })
-
-defineEmits(['go', 'open-system', 'view-task-report', 'refresh-tasks', 'drill-systems', 'quick-view'])
-
-const latestSystem = computed(() => props.systems[0] || null)
-// 列表完整交给卡片内部滚动，不再截断。
-const recentSystems = computed(() => props.systems)
-
-const stats = computed(() => {
-  // 每个系统一条：状态与均分都用整体口径（overall_* 回落到最新单轮），不按系统上的旧字段重复计域。
-  const systems = props.systems
-  const passed = systems.filter((item) => overallStatus(item) === 'passed').length
-  const failed = systems.filter((item) => overallStatus(item) === 'failed').length
-  const scored = systems
-    .filter((item) => Number.isFinite(Number(overallScore(item))))
-    .slice(0, 8)
-    .reverse()
-  const avg = scored.length ? scored.reduce((sum, item) => sum + Number(overallScore(item)), 0) / scored.length : null
-  return {
-    systems: systems.length,
-    passed,
-    failed,
-    avgScore: formatScore(avg),
-    passRateText: systems.length ? formatPercent(passed / systems.length) : '—',
-  }
-})
+defineEmits(['go', 'choose', 'visit', 'turn', 'view-task-report', 'refresh-tasks', 'refresh-systems', 'drill-systems'])
+const stats = computed(() => systemOverview(props.systems))
+const unavailable = computed(() => Boolean(props.systemsError || (!props.systems.length && props.systemsLoading)))
+const queueUnknown = computed(() => Boolean(props.activeError || props.activeLoading))
+const queued = computed(() => props.activeTasks.filter(task => task.status === 'queued').length)
+const running = computed(() => props.activeTasks.filter(task => task.status === 'running').length)
+const count = value => unavailable.value ? '—' : value
+const rates = computed(() => unavailable.value ? [] : domainPassRates(props.systems))
 </script>
+
+<style scoped>
+.overview { container-type: inline-size; }
+.overview-heading { grid-template-columns: minmax(0, 1fr) auto auto; }
+.metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container (min-width: 58rem) {
+  .overview-content { grid-template-columns: minmax(0, 2.1fr) minmax(20rem, 1fr); }
+}
+@container (max-width: 55rem) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+}
+@container (max-width: 40rem) {
+  .overview-heading { grid-template-columns: minmax(0, 1fr) auto; }
+  .queue-link { grid-column: 1 / -1; grid-row: 2; justify-self: start; padding-inline: 0; }
+}
+@container (max-width: 26rem) {
+  .progress-verb { display: none; }
+  .metrics { gap: 0.5rem; }
+}
+@container (max-width: 17rem) {
+  .overview-heading :deep([data-icon="inline-start"]) { display: none; }
+}
+@container (max-width: 14rem) {
+  .overview-heading { grid-template-columns: 1fr; justify-items: start; }
+}
+</style>

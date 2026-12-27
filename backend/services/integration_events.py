@@ -13,6 +13,7 @@ from services.integration_privacy import clean, collect_private_values, restrict
 from services.integration_queries import RUN_DOMAIN, canonical, digest, expired, missing
 from services.integration_reviews import matches, pick, read_json
 from services.milestone_summary_service import build_milestone_facts
+from services.review_counts import task_result
 
 TASK_DOMAIN = canonical(ReviewTask.requested_review_domain, ReviewTask.requested_domain)
 
@@ -89,12 +90,14 @@ def progress(selection):
     selection.state.setdefault("task_max", max((task.id for task, _ in tasks), default=0))
     linked = {}
     candidates = []
+    runs = {r.id: r for r in selection.runs}
     for task, domain in tasks:
         domain = domain or stored_review_domain(task.requested_review_domain, task.requested_domain)
         row = {key: getattr(task, key) for key in (
             "system_id", "review_run_id", "task_type", "phase", "phase_label", "completed_files", "total_files",
-            "completed_items", "total_items", "started_at", "finished_at", "created_at", "last_progress_at",
+            "started_at", "finished_at", "created_at", "last_progress_at",
             "error_code", "error_message")}
+        _, row["completed_items"], row["total_items"] = task_result(task, runs.get(task.review_run_id))
         row.update(task_id=task.id, review_domain=domain, processing_status=task.status,
                    event_at=task.finished_at or task.started_at or task.created_at)
         if task.review_run_id:
@@ -103,7 +106,6 @@ def progress(selection):
             candidates.append({**row, "kind": "milestone", "event_id": f"task:{task.id}"})
         if not f.event_id and f.kind != "milestone":
             candidates.append({**row, "kind": "task"})
-    runs = {r.id: r for r in selection.runs}
     if not f.task_id and f.kind != "task":
         summaries = {s.review_run_id: s for s in db.scalars(select(ReviewMilestoneSummary).join(
             ReviewRun, ReviewMilestoneSummary.review_run_id == ReviewRun.id).where(

@@ -94,10 +94,14 @@ export function fetchSettingsHistory(params, signal) {
   return api.get('/settings/history', { params, signal }).then((response) => response.data)
 }
 
+export function fetchReplacementPreview(systemId, params, signal) {
+  return api.get(`/systems/${systemId}/domain-replacement/preview`, { params, signal }).then(response => response.data)
+}
+
 // 材料投递走上传会话：先创建会话，再上传 ZIP。校验后服务端返回已入队任务或待确认清单。
 // 内容请求不是 multipart，也不要把整个文件读进 JSON；进度只能取 Axios/XHR 的上传回调。
-export function createReviewUpload(payload) {
-  return api.post('/review-uploads', payload).then((response) => response.data)
+export function createReviewUpload(payload, signal) {
+  return api.post('/review-uploads', payload, { signal }).then((response) => response.data)
 }
 
 // 浏览器自行管理 Content-Length，这里不手动设置；signal 用于取消上传。
@@ -113,17 +117,17 @@ export function uploadReviewContent(uploadId, file, { onProgress, signal } = {})
   }).then((response) => response.data)
 }
 
-export function fetchReviewUpload(uploadId) {
-  return api.get(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000 }).then((response) => response.data)
+export function fetchReviewUpload(uploadId, signal) {
+  return api.get(`/review-uploads/${encodeURIComponent(uploadId)}`, { signal, timeout: 15000 }).then((response) => response.data)
 }
 
-export function cancelReviewUpload(uploadId) {
-  return api.delete(`/review-uploads/${encodeURIComponent(uploadId)}`, { timeout: 15000 }).then((response) => response.data)
+export function cancelReviewUpload(uploadId, signal) {
+  return api.delete(`/review-uploads/${encodeURIComponent(uploadId)}`, { signal, timeout: 15000 }).then((response) => response.data)
 }
 
 // 待确认上传的「继续预审」：POST 无请求体；202 返回与普通入队相同的任务响应，幂等重试返回同一任务。
-export function confirmReviewUpload(uploadId) {
-  return api.post(`/review-uploads/${encodeURIComponent(uploadId)}/confirm`, undefined, { timeout: 15000 }).then((response) => response.data)
+export function confirmReviewUpload(uploadId, signal) {
+  return api.post(`/review-uploads/${encodeURIComponent(uploadId)}/confirm`, undefined, { signal, timeout: 15000 }).then((response) => response.data)
 }
 
 // 提取、监控这一族接口的范围参数：带 run_id 表示看该历史轮次，此时不再传单域，
@@ -137,9 +141,9 @@ export function scopeParams({ reviewDomain, runId } = {}) {
 }
 
 // 人工确认通过只针对一个具体材料域，不接受 all；每次只给该域追加一轮。
-export function forcePassSystem(systemId, reviewDomain) {
-  return api.post(`/systems/${systemId}/force-pass`, null, {
-    params: { review_domain: reviewDomain },
+export function forcePassSystem(systemId, reviewDomain, baseRunId, reason) {
+  return api.post(`/systems/${systemId}/force-pass`, { reason }, {
+    params: { review_domain: reviewDomain, base_run_id: baseRunId },
   }).then((response) => response.data)
 }
 
@@ -161,8 +165,8 @@ export function fetchSystemReviewItems(systemId, params = {}, signal) {
   return api.get(`/systems/${systemId}/review-items`, { params, signal }).then((response) => response.data)
 }
 
-export function fetchReviewTask(taskId) {
-  return api.get(`/review-tasks/${taskId}`, { timeout: 15000 }).then((response) => response.data)
+export function fetchReviewTask(taskId, signal) {
+  return api.get(`/review-tasks/${taskId}`, { signal, timeout: 15000 }).then((response) => response.data)
 }
 
 export function fetchSystemNameConflicts(systemName, signal) {
@@ -185,10 +189,14 @@ export function fetchSystemContacts(systemId, signal) {
   return api.get(`/systems/${systemId}/contacts`, { signal }).then((response) => response.data)
 }
 
-export function saveSystemContacts(systemId, contacts) {
-  return api.put(`/systems/${systemId}/contacts`, {
-    contacts,
-  }).then((response) => response.data)
+export function saveSystemContacts(systemId, { contacts, version, confirm_legacy }) {
+  const payload = { contacts, version }
+  if (confirm_legacy === true) payload.confirm_legacy = true
+  return api.put(`/systems/${systemId}/contacts`, payload).then((response) => response.data)
+}
+
+export function restoreSystemContacts(systemId, version) {
+  return api.post(`/systems/${systemId}/contacts/restore-legacy`, { version }).then((response) => response.data)
 }
 
 // params 传 { view: 'compact' } 时只返回 { run, report }（report 内检查项带 review_item_id），
@@ -293,8 +301,16 @@ export function retryMilestoneSummary(runId) {
 }
 
 // 可复用负责人列表 (Address Book Contacts)
-export function fetchAddressBookContacts(params = {}) {
-  return api.get('/address-book/contacts', { params }).then((response) => response.data)
+export function fetchAddressBookContacts(params = {}, signal) {
+  return api.get('/address-book/contacts', { params, signal }).then((response) => response.data)
+}
+
+export function fetchLegacyContactPreview(params = {}, signal) {
+  return api.get('/address-book/contacts/legacy-preview', { params, signal }).then((response) => response.data)
+}
+
+export function validateAddressBookContacts(contacts, signal) {
+  return api.post('/address-book/contacts/validate', { contacts }, { signal }).then((response) => response.data)
 }
 
 export function fetchAddressBookContact(contactId) {
@@ -311,18 +327,13 @@ export function createAddressBookContact(payload) {
   return api.post('/address-book/contacts', data).then((response) => response.data)
 }
 
-export function updateAddressBookContact(contactId, payload) {
-  const data = {
-    name: payload.name || '',
-    email: payload.email || '',
-    phone: payload.phone || '',
-    enabled: payload.enabled !== false,
-  }
-  return api.put(`/address-book/contacts/${contactId}`, data).then((response) => response.data)
+export function updateAddressBookContact(contact, changes) {
+  const { id, version, impact_version } = contact
+  return api.put(`/address-book/contacts/${id}`, { ...changes, version, impact_version }).then((response) => response.data)
 }
 
-export function deleteAddressBookContact(contactId) {
-  return api.delete(`/address-book/contacts/${contactId}`).then((response) => response.data)
+export function deleteAddressBookContact({ id, version, impact_version }) {
+  return api.delete(`/address-book/contacts/${id}`, { params: { version, impact_version } }).then((response) => response.data)
 }
 
 // 标准清单信息提取。不带 run_id 也不带域会落到「全局最近单轮」的兼容分支，
@@ -366,11 +377,12 @@ export function downloadMonitorCommandsXlsx(systemId, params = {}) {
 }
 
 // 材料提取信息 Excel：概览加各来源工作簿/Sheet，保留原字段与原值。
-export function downloadSystemExtractionsXlsx(systemId, params = {}) {
+export function downloadSystemExtractionsXlsx(systemId, params = {}, signal) {
   return api.get(`/systems/${systemId}/extractions.xlsx`, {
     params,
     responseType: 'blob',
     timeout: 300000,
+    signal,
   }).then((response) => ({
     blob: response.data,
     filename: parseDownloadFilename(

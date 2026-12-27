@@ -4,66 +4,68 @@
     width="md"
     layer-class="z-[92]"
     title="下载纳管材料模板"
-    subtitle="模板由服务器实际文件提供，按审核类别选择对应模板。"
+    :subtitle="domain ? `仅显示适用于${domainCategoryLabel(domain)}的材料模板。` : '模板由服务器实际文件提供，按审核类别选择对应模板。'"
     @update:model-value="close"
   >
-    <p v-if="loading" class="flex items-center gap-2 px-1 py-6 text-xs text-slate-500">
-      <LoaderCircle :size="14" class="animate-spin text-blue-500" /> 正在加载模板…
-    </p>
-
-    <p
-      v-else-if="error"
-      class="flex items-center justify-between gap-3 rounded-[var(--radius-ctl)] border border-rose-200 bg-rose-50/80 px-3.5 py-3 text-xs text-rose-700"
-    >
-      <span>{{ error }}</span>
-      <button type="button" class="btn h-7 shrink-0 px-2 text-xs" @click="load({ force: true })">重试</button>
-    </p>
-
-    <template v-else-if="templates.length">
-      <ul class="divide-y divide-slate-100/80 overflow-hidden rounded-[var(--radius-ctl)] border border-slate-200/80 bg-white/70">
-        <li v-for="template in templates" :key="template.id">
-          <button
-            type="button"
-            class="row row-hover w-full text-left"
-            :disabled="downloadingId === template.id"
-            @click="downloadTemplate(template)"
-          >
-            <IconChip :icon="FileArchive" :tone="downloadingId === template.id ? 'info' : 'primary'" size="sm" />
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-sm font-semibold text-slate-800">{{ template.name }}</span>
-              <span class="mt-0.5 block truncate text-xs text-slate-500">{{ template.filename }}</span>
-            </span>
-            <LoaderCircle v-if="downloadingId === template.id" :size="14" class="shrink-0 animate-spin text-blue-500" />
-            <Download v-else :size="15" class="shrink-0 text-slate-300" />
-          </button>
-        </li>
-      </ul>
-    </template>
-
-    <p v-else class="rounded-[var(--radius-ctl)] bg-slate-50/70 px-4 py-8 text-center text-sm text-slate-400">
-      暂无可下载模板。
-    </p>
+    <div v-if="loading" role="status" class="space-y-3">
+      <p class="text-sm text-muted-foreground">正在加载模板…</p>
+      <Skeleton v-for="i in 3" :key="i" class="h-14" />
+    </div>
+    <Alert v-else-if="error" variant="destructive" class="flex flex-wrap items-center justify-between gap-3">
+      <span class="min-w-0 break-words">{{ error }}</span>
+      <Button type="button" variant="outline" size="sm" @click="load({ force: true })">重试</Button>
+    </Alert>
+    <ul v-else-if="templates.length" class="space-y-2">
+      <Item v-for="template in templates" :key="template.id" as="li" variant="outline" class="p-0">
+        <Button
+          type="button"
+          variant="ghost"
+          class="w-full gap-3 p-3 text-left whitespace-normal"
+          :aria-busy="downloadingId === template.id"
+          :aria-disabled="Boolean(downloadingId)"
+          @click="!downloadingId && downloadTemplate(template)"
+        >
+          <FileArchive class="size-5 text-primary" aria-hidden="true" />
+          <span class="min-w-0 flex-1">
+            <span class="block font-semibold [overflow-wrap:anywhere]">{{ template.name }}</span>
+            <span class="mt-0.5 block text-xs text-muted-foreground [overflow-wrap:anywhere]">{{ template.filename }}</span>
+          </span>
+          <span v-if="downloadingId === template.id" role="status">下载中…</span>
+          <Download v-else class="text-muted-foreground" aria-hidden="true" />
+        </Button>
+      </Item>
+    </ul>
+    <EmptyState v-else title="暂无可下载模板。" :icon="FileArchive" />
 
     <template #footer>
-      <button type="button" class="btn" @click="close">关闭</button>
+      <Button type="button" variant="outline" @click="close">关闭</Button>
     </template>
   </AppModal>
 </template>
 
 <script setup>
-import { watch } from 'vue'
-import { Download, FileArchive, LoaderCircle } from 'lucide-vue-next'
+import { Alert } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Item } from '@/components/ui/item'
+import { Skeleton } from '@/components/ui/skeleton'
+import { computed, watch } from 'vue'
+import { domainCategoryLabel } from '../../lib/format'
+import { Download, FileArchive } from 'lucide-vue-next'
 import AppModal from '../ui/AppModal.vue'
-import IconChip from '../ui/IconChip.vue'
+import EmptyState from '../ui/EmptyState.vue'
 import { useMaterialTemplates } from '../../composables/useMaterialTemplates'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
+  domain: { type: String, default: '' },
 })
 
 const emit = defineEmits(['update:modelValue', 'notify'])
 
-const { templates, loading, error, downloadingId, load, download } = useMaterialTemplates()
+const { templates: available, loading, error, downloadingId, load, download } = useMaterialTemplates()
+const templates = computed(() => props.domain
+  ? available.value.filter(item => item.review_domains?.includes(props.domain))
+  : available.value)
 
 // 每次打开都拉一次，避免服务端调整模板文件后弹窗还停在旧列表上。
 watch(() => props.modelValue, (open) => {

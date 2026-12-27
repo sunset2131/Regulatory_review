@@ -25,6 +25,7 @@ from pipeline.archive_handler import extract_and_filter, material_workspace
 import review_task_router as router_module
 import services.review_upload_service as upload_service
 import services.request_runtime as request_runtime
+from directory_fixture import directory_selection
 from services.upload_expiry import cleanup_terminal_upload_archives
 
 
@@ -40,6 +41,7 @@ class ReviewUploadTest(unittest.TestCase):
         )
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(self.engine)
+        self.selection = directory_selection(self.Session)
 
         class Manager:
             accepting = True
@@ -66,6 +68,49 @@ class ReviewUploadTest(unittest.TestCase):
         self.engine.dispose()
         self.temp_dir.cleanup()
 
+    def test_new_upload_requires_exact_directory_selection_on_both_entry_points(self):
+        content = self._zip_bytes()
+        entry = self.selection[0]
+        stale = {**entry, "address_book_version": "0" * 32}
+        for contacts in (
+            [], [{"name": "王明", "email": "owner@example.com", "phone": "13956781234"}],
+            [{**entry, "email": "injected@example.com"}], [{**entry, "enabled": "yes"}],
+            [{**entry, "address_book_contact_id": True}], [entry, entry], [stale],
+        ):
+            with self.subTest(contacts=contacts):
+                expected = 409 if contacts == [stale] else 400
+                session = self.client.post("/api/review-uploads", json={
+                    **self._session_payload(len(content)), "contacts": contacts,
+                })
+                multipart = self.client.post(
+                    "/api/review/full", data={"contacts_json": json.dumps(contacts)},
+                    files={"file": ("test.zip", content, "application/zip")},
+                )
+                for response in (session, multipart):
+                    self.assertEqual(response.status_code, expected, response.text)
+                    self.assertNotIn("example.com", response.text)
+                with self.Session() as db:
+                    self.assertEqual(db.query(ReviewTask).count(), 0)
+                    self.assertEqual(db.query(ReviewUpload).count(), 0)
+        self.assertFalse(list(self.upload_dir.rglob("*.zip")))
+
+    def test_contact_rechecked_when_receiving_or_confirming_office_files(self):
+        from db.models import AddressBookContact
+        regular = self._zip_bytes()
+        waiting = self._zip_bytes({"old.xls": b"legacy", "notes.txt": b"notes"})
+        first = "/api/review-uploads/" + self._create_session(len(regular))
+        second = "/api/review-uploads/" + self._create_session(len(waiting))
+        self.assertEqual(self.client.put(second + "/content", content=waiting).status_code, 200)
+        with self.Session.begin() as db:
+            db.get(AddressBookContact, self.selection[0]["address_book_contact_id"]).enabled = False
+        for response in (self.client.put(first + "/content", content=regular), self.client.post(second + "/confirm")):
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(response.json()["detail"]["code"], "CONTACT_SELECTION_STALE")
+            self.assertEqual(response.json()["detail"]["context"]["invalid_ids"], [self.selection[0]["address_book_contact_id"]])
+        with self.Session() as db:
+            self.assertEqual(db.query(ReviewTask).count(), 0)
+        self.assertIn(self.client.delete(second).status_code, (200, 204))
+
     def test_streamed_zip_upload_creates_task_and_reports_progress(self):
         content = self._zip_bytes()
         created = self.client.post(
@@ -74,7 +119,7 @@ class ReviewUploadTest(unittest.TestCase):
                 "task_type": "new_full",
                 "file_name": "材料.zip",
                 "file_size": len(content),
-                "contacts": [{"name": "负责人", "email": "owner@example.com", "phone": "12345", "role": "旧客户端"}],
+                "contacts": self.selection,
             },
         )
         self.assertEqual(created.status_code, 201)
@@ -91,9 +136,8 @@ class ReviewUploadTest(unittest.TestCase):
         task_id = completed.json()["task"]["id"]
         with self.Session() as db:
             task = db.get(ReviewTask, task_id)
-            self.assertEqual(json.loads(task.request_payload_json)["contacts"], [
-                {"name": "负责人", "email": "owner@example.com", "phone": "12345", "enabled": True},
-            ])
+            self.assertEqual(json.loads(task.request_payload_json)["contacts"], self.selection)
+            self.assertNotIn("owner@example.com", task.request_payload_json)
             upload = db.get(ReviewUpload, upload_id)
             self.assertEqual(upload.review_task_id, task_id)
             self.assertEqual(upload.received_bytes, len(content))
@@ -218,7 +262,7 @@ class ReviewUploadTest(unittest.TestCase):
         response = self.client.post(
             "/api/review/full",
             files={"file": ("test.zip", content, "application/zip")},
-            data={"contacts_json": '[{"email":"owner@example.com"}]'},
+            data={"contacts_json": json.dumps(self.selection)},
         )
         self.assertEqual(response.status_code, 409, response.text)
         self.assertEqual(response.json()["detail"]["code"], "REVIEW_UPLOAD_CONFIRMATION_REQUIRED")
@@ -399,7 +443,7 @@ class ReviewUploadTest(unittest.TestCase):
                 "task_type": "new_full",
                 "file_name": "cancel.zip",
                 "file_size": len(content),
-                "contacts": [{"email": "owner@example.com"}],
+                "contacts": self.selection,
             },
         )
         upload_id = created.json()["upload"]["id"]
@@ -431,7 +475,7 @@ class ReviewUploadTest(unittest.TestCase):
                 "task_type": "new_full",
                 "file_name": "wake-failure.zip",
                 "file_size": len(content),
-                "contacts": [{"email": "owner@example.com"}],
+                "contacts": self.selection,
             },
         )
         upload_id = created.json()["upload"]["id"]
@@ -535,7 +579,7 @@ class ReviewUploadTest(unittest.TestCase):
             for expected in (202, 413):
                 response = client.post(
                     "/api/review/full",
-                    data={"contacts_json": '[{"email":"owner@example.com"}]'},
+                    data={"contacts_json": json.dumps(self.selection)},
                     files={"file": ("test.zip", content)},
                 )
                 self.assertEqual(response.status_code, expected, response.text)
@@ -768,9 +812,8 @@ class ReviewUploadTest(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         return response.json()["upload"]["id"]
 
-    @staticmethod
-    def _session_payload(file_size):
-        return {"task_type": "new_full", "file_name": "test.zip", "file_size": file_size, "contacts": [{"email": "owner@example.com"}]}
+    def _session_payload(self, file_size):
+        return {"task_type": "new_full", "file_name": "test.zip", "file_size": file_size, "contacts": self.selection}
 
     def _add_system_run(self, system, run_no):
         with self.Session() as db:

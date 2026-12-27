@@ -19,9 +19,9 @@
 
 更新时间：2026-12-12
 
-数据库升级补充：现支持 PostgreSQL 15 / SQLite，接口 URL、请求参数、响应字段和前端轮询方式均不变，前端无需为数据库切换修改调用。PostgreSQL 需停服、显式 schema 初始化及历史导入，详见 [PostgreSQL 部署与迁移](postgresql-migration.md)。仍保持单 API 协调器及单审核任务，不因换库增加 Uvicorn workers。下文 SQLite WAL 自动补列描述仅适用于 SQLite；PostgreSQL 启动校验 Alembic revision，不自动补列。
+当前服务使用 PostgreSQL，启动时校验 Alembic 版本。SQLite 仅用于旧库迁移或隔离测试。升级前停服、备份数据库并先执行迁移，详见 [PostgreSQL 部署与迁移](postgresql-migration.md)。保持单 API 协调器和单审核执行槽。
 
-多域材料接口与完整前端调用示例见 [多域系统材料对接](multi-domain-api-guide.md)。前后端均已接入多域材料操作；系统详情使用各域最新轮次汇总，不再使用域切换。
+多域材料接口与完整前端调用示例见 [多域系统材料对接](multi-domain-api-guide.md)。系统详情按各域最新轮次汇总。查看域筛选不会删除历史，完整审核中显式选择替换域会移除源域历史。
 
 前端页面直接对接请先阅读 [前端接口调用指南](frontend-api-guide.md)，其中包含 JSON 会话创建、原始 ZIP 上传、取消与任务轮询、台账/监控命令渲染、摘要刷新和文件下载示例；本文保留完整的字段、错误码和 legacy multipart 兼容约定。
 
@@ -43,7 +43,7 @@
 
 `GET /` 为匿名存活探针，只返回 `{"status":"ok"}`。`GET /api/health` 为管理员登录后的就绪探针，仅报告服务与数据库连接状态。
 
-正式审核由绑定数据库的单 API 协调器串行调度独立子进程，任务队列存于 PostgreSQL 或 SQLite（WAL）；保持单 API worker 和 `BACKEND_RELOAD=false`。同步数据库操作移入同步路由/工作线程；审核详情、原始报告、全局/系统进度、人工确认通过、报告与清单导出、证据预览使用独立重请求线程池，JSON 编码也在池内完成。系统列表、任务查询、负责人和同名查询不占用重请求槽。
+正式审核由绑定数据库的单 API 协调器串行调度独立子进程，任务队列存于 PostgreSQL。保持单 API worker 和 `BACKEND_RELOAD=false`。同步数据库操作移入同步路由/工作线程；审核详情、原始报告、全局/系统进度、人工确认通过、报告与清单导出、证据预览使用独立重请求线程池，JSON 编码也在池内完成。系统列表、任务查询、负责人和同名查询不占用重请求槽。
 
 ## 业务域、类型与系统身份（2026-10-15）
 
@@ -61,6 +61,10 @@
 上传会话和任务保留 `requested_review_domain/previous_review_domain`、对应业务域和类型字段。新域没有该域基准，previous 为 null；同域更新 previous 为该域，两个 changed 字段均为 false。不得据此显示“切换域”。任务新增 `material_domain_action=new_system|add_domain|update_domain|unknown`、`material_domain_exists`、`material_domain_latest_run_id`；后两者描述提交时基准。Run 增加 `domain_run_no`（域内轮次），`run_no` 继续是系统全局轮次。`system_key` 为稳定身份。
 
 新前端在上传前填写 `system_name`，先查同名候选；相同规范化登记名或展示别名在不同类别也算同名。用户明确选择已有候选后提交 `existing_full + system_id + base_run_id`，不提交新系统名称或负责人；或改成无冲突名称后提交 `new_full`。ZIP 识别名不会覆盖显式名称。旧客户端省略名称仍兼容目录识别，但后台发现同名会失败，不再静默归入已有系统。
+
+### `GET /api/systems/{system_id}/domain-replacement/preview`
+
+仅供管理员在确认替换前核对，不属于对接方只读接口。查询参数 `source_review_domain`、`target_review_domain`、`source_base_run_id` 均必填。返回最新源轮次编号、`pending_mail` 与 `counts`。有待发送邮件、源域过期、目标域已建立或预览失败时，不得提交替换。见 [替换影响及复核规则](review-domain-replacement-integration.md#替换前核对影响)。
 
 ### `GET /api/systems/name-conflicts?system_name=订单系统`
 
@@ -83,8 +87,9 @@
 
 - 请求 `application/json`：`task_type=new_full|existing_full|recheck`，`domain=B|M|S|S-OS`。`existing_full` 提供 `system_id`；该域首次提交时省略 `base_run_id`，已有该域时必须提供该域最新轮次 ID，缺少返回 `400 REVIEW_BASE_RUN_REQUIRED`。`recheck` 的基准始终必填，域省略时由基准推导；显式域必须与基准一致。已有系统不提交名称/负责人。旧调用省略域时兼容最近轮次；新前端始终明确传域。
 - 新系统新增 `system_name`（新前端必填，旧调用可省略），1～200 字，不得空白或包含控制字符；非法返回 `400 REVIEW_SYSTEM_NAME_INVALID`。只在 `new_full` 使用，已有系统必须使用 `system_id`，不能用此字段改名。会话和任务返回 `requested_system_name`（旧请求/已有系统为 null），任务结束后仍保留该字段以便重提。
-- 新增域示例：`{"task_type":"existing_full","system_id":8,"domain":"S-OS","file_name":"完整材料.zip","file_size":43418586}`；更新该域时再提供该域 `base_run_id`。新系统仍为 `new_full + system_name + domain + contacts`。
-- 保存后追加全局轮次及域内轮次，不覆盖其他域，系统 ID、名称、别名、负责人保持不变。目录冲突在后台解析/AI 前失败，错误码沿用 `REVIEW_DOMAIN_MISMATCH/REVIEW_DOMAIN_AMBIGUOUS/REVIEW_MATERIAL_STRUCTURE_INVALID`；无新增轮次。基准属于另一域返回 `409 REVIEW_BASE_RUN_DOMAIN_MISMATCH`，过期返回 `409 REVIEW_BASE_RUN_STALE` 或 `REVIEW_RECHECK_BASIS_STALE`。
+- 新增域示例：`{"task_type":"existing_full","system_id":8,"domain":"S-OS","material_domain_action":"add_domain","file_name":"完整材料.zip","file_size":43418586}`；更新该域时改用 `update_domain` 并提供该域最新 `base_run_id`。新系统为 `new_full + system_name + domain + contacts`。`contacts` 只接受[名单选择数组](#选择核对与撤回)，不再接收姓名、邮箱及电话。
+- 显式 `switch_domain` 单独遵循[替换流程](review-domain-replacement-integration.md)，只允许不存在的目标域，必须提供源域及对应的 `source_base_run_id`。目标报告保存成功后删除源域历史，即使审核结论未通过。
+- 常规新增和更新保存后追加全局轮次及域内轮次，不覆盖其他域，系统 ID、名称、别名、负责人保持不变。目录冲突在后台解析/AI 前失败，错误码沿用 `REVIEW_DOMAIN_MISMATCH/REVIEW_DOMAIN_AMBIGUOUS/REVIEW_MATERIAL_STRUCTURE_INVALID`；无新增轮次。基准属于另一域返回 `409 REVIEW_BASE_RUN_DOMAIN_MISMATCH`，过期返回 `409 REVIEW_BASE_RUN_STALE` 或 `REVIEW_RECHECK_BASIS_STALE`。
 - `file_name` 必须为 `.zip` 文件名，`file_size` 为正整数且不超过 `REVIEW_MAX_UPLOAD_BYTES`，默认 200 MiB（209715200 字节）。
 - 成功 `201`：`{"upload": {"id":"随机会话 ID","status":"created","file_size":41943040,"received_bytes":0,"progress":0,...}}`。会话 ID 是后续上传、查询和取消的凭证，不要把客户端本地路径发送给服务端。
 - `409` 表示同一系统已有活动审核或上传会话，或复审基准已不是最新轮次；`413` 表示超过文件大小限制；`429 REVIEW_QUEUE_FULL` 表示审核队列已满。创建会话本身不要求审核管理器已启动；如果文件已完成校验并入队但管理器暂时未唤醒，内容上传接口仍返回 `202`，同时返回 `warning`，前端应继续轮询任务，不要重复上传。
@@ -108,14 +113,14 @@
 
 推荐先 DELETE，服务端确认 `cancelled` 后再 abort Axios/XHR 控制器，避免入队已经完成时误报取消成功。POST 创建会话尚未返回时记录取消意图，等待 `upload.id` 后直接 DELETE，不开始内容 PUT。若 DELETE 返回 `409`，GET 上传会话；存在 `review_task_id` 时再 GET 审核任务并恢复轮询。只有服务端确认取消成功才展示已取消。
 
-上传会话和审核任务均写入 SQLite；`init_db()` 自动创建 `review_uploads` 表和索引，不进行上传中断恢复，回填脚本或单独调用 `init_db()` 不会中断活动上传。只有 `main` lifespan 服务启动阶段调用 `recover_interrupted_uploads`，将遗留的 `created/uploading/validating` 会话标记为 `failed/UPLOAD_INTERRUPTED`，并删除对应部分临时文件及已改名但尚未入队的正式孤立 ZIP。上传会话的 `review_queued` 状态及任务关联保留，但现有审核重启逻辑会将遗留的 `queued/running` 任务标记为 `failed/REVIEW_TASK_INTERRUPTED`，需重新提交，不承诺自动恢复执行。启动时另清理超过一天的临时上传文件；异步上传无需新增依赖。
+上传会话和审核任务均写入 PostgreSQL。单独的 schema 迁移不处理队列。只有 `main` lifespan 服务启动阶段调用 `recover_interrupted_uploads`，将遗留的 `created/uploading/validating` 会话标记为 `failed/UPLOAD_INTERRUPTED`，并删除对应部分临时文件及已改名但尚未入队的正式孤立 ZIP。上传会话的 `review_queued` 状态及任务关联保留，但现有审核重启逻辑会将遗留的 `queued/running` 任务标记为 `failed/REVIEW_TASK_INTERRUPTED`，需重新提交，不承诺自动恢复执行。启动时另清理超过一天的临时上传文件；异步上传无需新增依赖。
 
 ### Legacy multipart：`POST /api/review/full`
 
 - 用途：新系统完整审核。
 - 请求：`multipart/form-data`；必填 `file`（ZIP）、`contacts_json`（负责人 JSON 数组）；可选 `domain=B|M|S|S-OS`、`system_name`，名称与同名限制同新上传接口。
-- 示例（以服务地址 `http://localhost:8000` 为例）：`curl -F 'file=@materials.zip' -F 'contacts_json=[{"name":"运维负责人","email":"ops@example.com","enabled":true}]' http://localhost:8000/api/review/full`。
-- 至少一名负责人，每名负责人必须有合法且不重复的 `email`。可选 `name`、`phone` 和通知开关 `enabled`（默认 true）。
+- 示例（以服务地址 `http://localhost:8000` 为例）：`curl -F 'file=@materials.zip' -F 'contacts_json=[{"address_book_contact_id":17,"address_book_version":"REPLACE_WITH_VERSION","enabled":true}]' http://localhost:8000/api/review/full`。
+- `contacts_json` 使用[名单选择数组](#选择核对与撤回)的 JSON 字符串。名单失效时返回 409，请重新选人。
 - 成功：`202`，返回 `{"task": Task}`（完整 Task 字段见后文），响应头 `Location: /api/review-tasks/{id}`、`Cache-Control: no-store`。
 - 常见错误：`400` 文件类型、空文件或负责人 JSON 无效；`413` 超过上传限制；`429` 上传接收繁忙或任务队列满；`503` 任务管理器不可用。
 
@@ -163,7 +168,7 @@
 
 ### `GET /api/systems`
 
-返回 `{"items":[System]}`，每个 System 额外包含 `run_count`；空列表返回 `{"items":[]}`。
+返回 `{"items":[System]}`，每个 System 额外包含 `run_count`，空列表返回 `{"items":[]}`。`domain_summaries` 按规范域返回最新有效轮次的 run_id、run_no、domain_run_no、review_domain、review_type、status、failed、total、average_score、created_at。人工确认改变结论，保留原始未通过数。`active_task` 与 `latest_task` 分别给出正在处理和最近结束的任务简表，缺失为 null。`latest_tasks_by_domain` 按目标域给出各自最近结束的任务，便于单域筛选。任务处理失败不改变审核结论。
 
 可选 `domain=B|M|S` 按业务域筛选（S 包括应用系统与 OS纳管）；`review_domain=B|M|S|S-OS` 精确筛选审核类别；`system_type=应用系统|OS纳管` 筛选类型。多条件取交集，非法值返回 400；`domain=BM` 兼容 B，`review_domain=OS` 兼容 S-OS。`run_count` 包含所有历史类别轮次。
 
@@ -180,7 +185,7 @@
 
 `GET /api/systems/{id}/review-summary?review_domain=all` 返回各域最新轮次的 `domains:Run[]` 及 `total/passed/failed/warning_count/average_score/coverage_rate/status/review_types/review_domains`。均分、覆盖率按检查项数加权；所有域最新状态通过才整体通过，人工确认通过也按轮次状态处理。可指定单域；无记录时统计为 0、均分和覆盖率为 null。
 
-`GET /api/systems/{id}/review-items?review_domain=all&status=failed&offset=0&limit=100` 只返回各域最新轮次的检查项，响应 `system_id/review_domain/total/offset/limit/items`。`status` 可省略或 `passed|warning|failed`；`limit=1..200`。每项增加 `domain/review_domain/system_type/run_no/domain_run_no`，保留原 `id/run_id` 供证据跳转。系统不存在为 404，非法域为 `400 REVIEW_DOMAIN_INVALID`，非法分页/状态为 422。两个接口使用重请求池，繁忙返回 429。
+`GET /api/systems/{id}/review-items?review_domain=all&status=failed&offset=0&limit=100` 只返回各域最新轮次的检查项，响应 `system_id/review_domain/run_ids/total/offset/limit/items`。`run_ids` 是本次计数和取行采用的全部轮次主键，包含当前页没有命中项的材料域。`status` 可省略或 `passed|warning|failed`，`limit=1..200`。每项增加 `domain/review_domain/system_type/run_no/domain_run_no`，保留原 `id/run_id` 供证据跳转。系统不存在为 404，非法域为 `400 REVIEW_DOMAIN_INVALID`，非法分页或状态为 422。两个接口使用重请求池，繁忙返回 429。
 
 System 新增 `overall_status/overall_score/overall_coverage_rate/overall_total/overall_passed/overall_failed/overall_warning_count`。`latest_status/latest_score` 保留最近单轮语义，列表和概览应改读 `overall_*`。
 
@@ -238,6 +243,8 @@ OS 响应示例（字段值按实际上传内容返回）：
 返回与全量提取相同的工作簿/来源/变化结构，但每个 Sheet 仅含 `name`、`headers`、`row_count`，不返回 `rows`；适合页面首屏和大表台账。响应仍遵守 BM/S/OS 与可选 K8S 规则。
 
 #### `GET /api/systems/{system_id}/extractions/rows`
+
+内部管理端可选 `exclude_samples=true` 在分页和搜索前排除样例并返回 `sample_count`。可选 `include_source=true` 返回按材料域组织的 `row_sources`，用于核对真实来源轮次、文件名和原列标。两者默认关闭。细节见 [提取台账的分页、搜索与来源字段](workbook-extraction-integration.md#提取台账的分页搜索与来源字段)。
 
 按工作表分页读取行：必填 `workbook_type`（`interfaces|assets|k8s|devices|accounts`）和 `sheet_name`，可选 `run_id`、`offset`（默认 0）、`limit`（默认 100，最大 200）和 `q`（最多 200 字符）。返回 `headers`、原始 `row_count`、匹配总数 `total`、`offset`、`limit` 和 `rows`。`q` 会匹配所有单元格及公式，结果按原始行顺序返回；工作簿/工作表不存在返回 `404 EXTRACTION_SHEET_NOT_FOUND`。
 
@@ -436,6 +443,10 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 返回 `{"run":Run,"report":Report,"items":[ReviewItem]}`；`404` 审核记录不存在。`report.check_results[].review_item_id` 与 `items[].id` 是证据接口的 `item_id`，不是数组下标。
 
+使用 `?view=compact` 仅返回 `run` 和 `report`。完整与紧凑视图都以 `run.review_type` 判定轮次类型。新人工确认轮在 `report.manual_confirmation` 中返回 `{"username":"reviewer","reason":"已复核原件"}`，确认时间为 `run.created_at`（UTC）。旧客户端未提交说明时 `reason` 为 `null`，历史轮次没有独立确认记录时省略该对象。缺少的信息显示“未记录”。原报告中同名字段不能作为确认凭据。
+
+确认人和说明仅供登录管理员在人工确认响应和单轮详情查看。`/raw`、汇总、检查项、进度说明、对外只读接口、邮件和 PDF/XLSX 导出均不含这两项。外部审核详情已有的 `manual_confirmation` 保持布尔类型。
+
 信息提取功能已移除，Report 不再包含 `extracted_information`，不提供主机、接口、账号或程序列表。历史报告接口同样省略该字段，数据库中的原始历史数据保持不变。
 
 ### `GET /api/review-runs/{run_id}/raw`
@@ -501,13 +512,22 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 ### `POST /api/systems/{system_id}/force-pass`
 
-查询参数 `review_domain=B|M|S|S-OS` 指定人工确认的材料域；仅追加该域轮次、保留其他域结论，不支持 `all` 批量确认。新调用方必须明确选择域；不传仅兼容全局最近单轮。响应 `run` 同时包含全局 `run_no` 与域内 `domain_run_no`。
+必填查询参数为 `review_domain=B|M|S|S-OS` 和正整数 `base_run_id`，每个参数只传一次。基准取自管理员打开确认框时看到的轮次主键 `run.id`。该轮必须属于当前系统和材料域、仍为该域最新一轮，且状态为 `failed`。不支持 `all` 批量确认。其他域新增轮次不影响该域基准。
 
-无需请求体。成功 `200 {"system":System,"run":{"id":2,"system_id":1,"run_no":2,"review_type":"force_pass","status":"passed","result_message":"人工确认通过","domain":"S","review_domain":"S-OS","system_type":"OS纳管"},"report":Report,"message":"已人工确认通过。"}`。精简 run 及报告使用被确认轮次的业务域、审核类别和类型。报告整理、JSON 编码和台账继承准备在写锁外完成；保存时锁内再次校验最新轮次和活动上传/任务，避免并发确认生成重复轮次或覆盖新提交。`400` 当前状态不允许、`404` 系统不存在、`409` 存在活动审核/上传或最新轮次已改变、`429 HEAVY_REQUEST_BUSY` 处理槽繁忙、`500` 持久化错误。进度说明进入 ready 或 failed 终态后，后台发送本轮审核通知；邮件和 PDF 含进度段落，发送状态不在此响应中返回。
+提交 `Content-Type: application/json` 和 `{"reason":"已复核原件"}`。只接受 `reason`，去除首尾空白后须为 1 至 500 个字符，整个请求体最多 8192 字节。旧内部客户端可省略请求体。确认人取当前管理员会话，时间取新轮创建时间，二者均由服务端确定。确认记录和审核轮次在同一事务写入。
+
+成功 `200 {"system":System,"run":{"id":2,"system_id":1,"run_no":2,"domain_run_no":2,"review_type":"force_pass","status":"passed","result_message":"人工确认通过","created_at":"2026-12-27T06:00:00Z","domain":"S","review_domain":"S-OS","system_type":"OS纳管"},"report":Report,"message":"已人工确认通过。"}`。`report.manual_confirmation` 同单轮详情。只追加所选域轮次，保留检查项、分数与其他域结论。报告整理、JSON 编码和台账继承准备在写锁外完成。保存时锁内再次校验基准、状态和活动上传或任务。进度说明进入 ready 或 failed 终态后，后台发送本轮审核通知。发送状态不在此响应中返回。
+
+- `400` 查询参数或说明缺失、重复、格式错误、声明了额外字段，或当前轮次状态不允许。旧页面应刷新后重新确认。
+- `413` 请求体过长。`415` 非空请求体未使用 JSON。
+- `404` 系统不存在。`409` 基准与指定系统、域的最新轮次不符，或存在活动审核、上传。刷新并核对后再由管理员确认，禁止自动替换基准重试。冲突不产生确认轮次、通知或台账同步任务。
+- `429 HEAVY_REQUEST_BUSY` 处理槽繁忙。`500` 处理失败。
 
 ## 运行设置接口
 
 设置页使用 `GET /api/settings`、`PATCH /api/settings/groups/{group}`、`POST /api/settings/reload-env`、`POST /api/settings/groups/{group}/test` 和 `GET /api/settings/history`。字段版本、内网访问规则、配置恢复及部署说明见[运行设置接口与部署](runtime-settings.md)。`document_tools` 分组现名为「通用文档解析服务」，其服务地址与 Token 字段、配对校验和服务探针契约见下文。
+
+AI、SMTP 和文档服务的连接测试一律建议传齐 `group_version`、`effective_version`、`file_version`。版本冲突返回 409，重新读取并核对后再测试。详见[连接测试与旧客户端兼容范围](runtime-settings.md#api)。
 
 设置响应在顶层返回 `deployment_mode`：`compose`（项目 `compose.yaml` 后端固定注入）、`container`（backend Dockerfile 预置，或存在 `/.dockerenv`、`/run/.containerenv` 兕底识别）或 `native`，识别只看后端进程启动快照，不从网页 `.env` 或请求推断。容器模式下仅 `deployment` 组锁定：进程注入字段返回 `read_only:true`、`managed_by:"environment"`（注入的池参数同样锁定）；`FRONTEND_HOST`、`FRONTEND_PORT`、`VITE_API_PROXY_TARGET`、`PROXY_READ_TIMEOUT` 返回 `managed_by:"frontend"` 且 `value:null`；`ENTITY_INFORMATION_ENABLED` 返回 `managed_by:"build"`，值为后端镜像内 `settings-build.json` 的严格布尔或 `null` 未知。锁定字段保留 `source`、`pending=false`，无 `next_*`/`file_*`，`DATABASE_URL` 只有 `secret_configured`。PATCH 提交被管理字段（`set`、`restore_file` 或混合批次）及对应草稿测试整体返回 `422`，`detail.fields` 为逐字段维护提示；未注入的池与超时字段照常保存，版本语义不变。原生部署响应无锁定字段，保留备用值语义。行为口径与部署侧操作见[运行设置接口与部署](runtime-settings.md)与[网页部署参数在容器中何时生效](../deploy/operations.md#网页部署参数在容器中何时生效)。
 
@@ -523,60 +543,56 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 ## 负责人接口
 
-### 可复用负责人列表
+仅限已登录管理员。所有路径使用内部会话。外部对接凭据没有负责人、名单、联系人版本和通知权限。
 
-功能名称为“负责人”。为兼容已确认设计，路径仍使用 `/api/address-book/contacts`，该列表与每个系统已经保存的负责人独立。修改、停用或删除列表条目不会修改系统负责人或历史记录。现有系统负责人不自动导入列表。
+### 名单与引用范围
 
-| 方法与路径 | 用法 | 成功返回 |
-| --- | --- | --- |
-| `GET /api/address-book/contacts` | 搜索、过滤和分页 | `200 {"items":[SavedContact],"total":1,"offset":0,"limit":50}` |
-| `GET /api/address-book/contacts/{contact_id}` | 获取一名负责人 | `200 SavedContact` |
-| `POST /api/address-book/contacts` | 保存可复用负责人，JSON 请求体 | `201 SavedContact` |
-| `PUT /api/address-book/contacts/{contact_id}` | 整条替换，JSON 请求体 | `200 SavedContact` |
-| `DELETE /api/address-book/contacts/{contact_id}` | 删除列表条目 | `204`，无响应体 |
+| 路径 | 行为 |
+|---|---|
+| `GET /api/address-book/contacts` | 支持 q、enabled、offset、limit，返回 items、total、offset、limit。页长默认 50，最多 200 |
+| `GET /api/address-book/contacts/{contact_id}` | 返回名单个人资料、启用状态、可选性、关联范围及版本 |
+| `POST /api/address-book/contacts` | 新建时必填 name、email，可选 phone 和布尔 enabled，默认启用。成功返回 201 和名单资源 |
+| `PUT /api/address-book/contacts/{contact_id}` | 更改资料时必填 name、email，省略 phone 保留原值，传空字符串、空白或 null 清空。单独启停只传 enabled。两种请求均须附 version 与 impact_version |
+| `DELETE /api/address-book/contacts/{contact_id}?version=…&impact_version=…` | 仅可删除没有关联的名单人员，成功返回 204 |
+| `POST /api/address-book/contacts/validate` | 用下方的 contacts 数组复核全部已选人员，返回 items，含最新名单资源。不会创建或改写关系 |
+| `GET /api/address-book/contacts/legacy-preview` | 只读分页预览旧记录，支持 q、offset、limit。每条含 system_id、display_name 和旧联系人资料 |
 
-列表查询的 `q` 可选，最多 100 字符，匹配姓名、邮箱或联系电话，忽略输入两侧空白与英文大小写，`%` 和 `_` 按普通字符匹配。`enabled=true|false` 可选，省略时返回全部。`offset` 默认 0 且非负，`limit` 默认 50，范围 1–200。结果按 ID 倒序，`total` 是筛选后分页前的总数。表单选择时传 `enabled=true`。
+姓名、邮箱各不超过 255 字符。姓名支持复姓、外文和常见间隔符。邮箱经规范化后唯一。电话选填，未填写时返回空字符串，允许多人共用，不查重、不提示占用。填写时限 64 字符，支持手机、座机、带分机的号码和值班号，拒绝明显占位、示例或纯重复数字。旧记录与名单按唯一邮箱和姓名核对，双方均有电话时还需一致才列为候选，由操作者确认关联。
 
-POST 和 PUT 请求示例：
+名单资源保留 id、name、email、phone、enabled 等，并包含个人版本 `version`、引用范围 `systems` 与 `impact_version`、布尔 `selectable` 及文案数组 `issues`、`warnings`。只可选择启用且可选的名单条目。更改个人资料前展示受影响系统，保存后同步已关联的系统资料，推进受影响系统的组版本，不追改既有通知收件地址。
+
+### 选择、核对与撤回
+
+`GET /api/systems/{system_id}/contacts` 返回 `{items, version, can_restore}`。组版本是整数，与个人版本无关。items 中 `id` 表示系统关联，`address_book_contact_id` 才是名单编号。系统内的 `enabled` 只控制该人员是否接收本系统审核邮件，可全部关闭。
+
+`PUT /api/systems/{system_id}/contacts` 提交完整选择和读取时的组版本。应保留其他需要的关联。下例中的版本标识均需替换成刚才查询所得值。
 
 ```json
-{"name":"张三","email":"ops@example.com","phone":"13800000000","enabled":true}
+{
+  "version": 3,
+  "contacts": [
+    {
+      "address_book_contact_id": 17,
+      "address_book_version": "名单记录的 version",
+      "enabled": true
+    }
+  ]
+}
 ```
 
-`email` 必填，最多 255 字符，保存时去两侧空白并转小写，全列表唯一。`name` 和 `phone` 可选，分别最多 255 和 64 字符，省略时为空字符串。`enabled` 是通知开关，接受 JSON 布尔值，默认 true。PUT 完整替换可编辑字段，省略字段使用默认值。旧版客户端传入的 `role` 会被忽略，通讯录仍校验其他额外字段和已声明字段的类型。
+联系人数组用于新建上传的 `contacts`、兼容上传的 `contacts_json` 以及名单复核。每条严格限上面三个字段，至少一人，ID 不可重复。只有编辑现有系统负责人时才传组版本。更改关系不接受手填联系方式。
 
-SavedContact 完整返回示例（时间为 UTC ISO 8601）：
+旧记录 `legacy_status` 有 candidate、missing、conflict、incomplete 四类，分别对应可核对候选、找不到、信息冲突、资料不全。candidate 仅供人工比对。含旧记录时，必须核对整组，明确附加 `confirm_legacy: true` 方可保存。保存前会记录旧组及操作者。若 `can_restore` 为真，可用 `POST /api/systems/{system_id}/contacts/restore-legacy` 提交当前 `{"version":4}` 进行撤回。撤回后恢复为未关联待核对记录，不向旧地址补发。之后已经发生变更的组禁止撤回覆盖。
 
-```json
-{"id":1,"name":"张三","email":"ops@example.com","phone":"13800000000","enabled":true,"created_at":"2026-10-12T02:00:00Z","updated_at":"2026-10-12T02:00:00Z"}
-```
+错误包含 `detail.code` 和 `detail.message`。字段或版本格式不符返回 400，记录不存在返回 404，过期或业务冲突返回 409。人员变化 `CONTACT_SELECTION_STALE` 在选择器复核时还包含 `detail.invalid_ids`，上传创建、传输和确认失败则在 `detail.context.invalid_ids` 返回失效编号。个人、引用范围或组版本过期必须重新读取并核对。停用最后一人、删除有引用人员、发送时修改同一系统均会被拦截。
 
-错误格式：`{"detail":{"code":"CONTACT_EMAIL_EXISTS","message":"该邮箱已存在于负责人列表。"}}`。
+### 任务与通知
 
-| HTTP 状态 | 错误码或说明 |
-| --- | --- |
-| 400 | `CONTACT_INVALID`，请求不是有效 JSON 对象、字段类型/长度错误、邮箱无效或额外字段 |
-| 404 | `CONTACT_NOT_FOUND`，该负责人 ID 不存在 |
-| 409 | `CONTACT_EMAIL_EXISTS`，新增或替换后的邮箱与已有条目重复，包括大小写差异 |
-| 422 | 路径或查询参数不合法，使用 FastAPI 标准 `detail` 数组 |
-
-### 提交材料和系统内维护负责人
-
-1. 新系统材料页以及系统负责人编辑页先调用 `GET /api/address-book/contacts?enabled=true`，需要时添加 `q` 搜索。
-2. 选中后只复制 `name`、`email`、`phone` 和 `enabled` 到表单。以去空白、转小写后的邮箱去重，同邮箱已在表单时保留用户编辑的字段。
-3. 手工录入并选择保存到负责人列表时，显式调用上述 POST；提交系统表单不会自动保存到可复用列表。
-4. 提交新系统材料继续调用 `POST /api/review/full`，使用 multipart `file` 和 `contacts_json`（序列化后的负责人数组字符串）。文件及至少一名负责人必填；无需负责人列表 ID。
-5. 点击系统内负责人时通过下述 GET 加载该系统的实际负责人；选择列表条目后，通过下述 PUT 提交完整负责人数组，避免遗漏其他负责人。列表中的修改不会自动同步到系统。
-
-### 系统实际负责人
-
-- `GET /api/systems/{system_id}/contacts`：`200 {"items":[Contact]}`，`404` 系统不存在。
-- `PUT /api/systems/{system_id}/contacts` 接收 `{"contacts":[{"name":"张三","email":"ops@example.com","phone":"","enabled":true}]}`，整批替换，至少一名负责人，邮箱必填且不重复。成功返回 `200 {"items":[Contact]}`。`400` 表示校验失败，`404` 表示系统不存在，`500` 表示保存失败。
-- Contact 示例为 `{"id":1,"name":"张三","email":"ops@example.com","phone":"","enabled":true}`。这些信息由用户录入，用于审核通知。
+新建上传在创建会话和真正入队时核对名单。审核完成时如名单变化，审核结果保留，系统负责人须重新指定。原系统入队时记录组版本。邮件发送前逐人核对，变动时不再投递，任务可带 `contact_notice` 引导核对。提示不包含人员资料或 SMTP 回执。仅重试 AI 说明不会重发已派发的通知。对每个邮件地址，在联系 SMTP 前先保存投递尝试，结果未知时保留 `unknown` 供人工核对，不自动重投。
 
 ## 已移除的接口
 
-当前 `main.app` 未注册 `handover_router`。交维邮件草稿、发送、确认交维、系统信息档案及通知记录路径不属于可调用接口，返回 404。后台审核通知发送保留：每轮审核、复审或人工确认的 AI 进度说明进入 ready 或 failed 终态后，通知负责人一次；失败时邮件注明进度生成失败并仍附结构化审核报告。邮件正文和 PDF 附件均包含本轮四段进度说明。系统名称使用发送时系统当前别名（如已设置），否则使用系统名，不使用审核记录里的“未知系统”占位名。历史进度摘要批量重生成不群发邮件；显式重试后再次终态时会重新通知。普通审核通知受 `NOTIFICATION_ENABLED` 控制；发送状态不通过审核 API 响应展示。前端不应展示是否发送成功。本次不恢复或新增邮件接口。
+当前 `main.app` 未注册 `handover_router`。交维邮件草稿、发送、确认交维、系统信息档案及通知记录路径不属于可调用接口，返回 404。后台审核通知发送保留：每轮审核、复审或人工确认的 AI 进度说明进入 ready 或 failed 终态后，通知负责人一次；失败时邮件注明进度生成失败并仍附结构化审核报告。邮件正文和 PDF 附件均包含本轮四段进度说明。系统名称使用发送时系统当前别名（如已设置），否则使用系统名，不使用审核记录里的“未知系统”占位名。历史进度摘要批量重生成不群发邮件；显式重试说明不会重新派发已消费的邮件。普通审核通知受 `NOTIFICATION_ENABLED` 控制；发送状态不通过审核 API 响应展示。前端不应展示是否发送成功。本次不恢复或新增邮件接口。
 
 ## 内部实现说明
 
@@ -594,7 +610,9 @@ API 和工作进程日志默认写入 `outputs/logs/review-{YYYYMMDD}-{pid}.log`
 
 材料解析在文件范围复用全文和内容块；复审按需扩大解析索引；时间线通过 SQL 过滤、计数与分页后再读取本页报告事实。空任务/摘要队列先只读预检，减少轮询写锁。
 
-隔离负载实测：42,026,878 字节 ZIP、10 个查询客户端、2 次实际上传会话内容流，同时执行文件落盘、SQLite 操作、实际解压、3 个受控解析子进程（逐文件解析含 40 MiB 媒体的 DOCX、共 7,500 个数据行的 XLSX、12 页 PDF）、XLSX 报告导出和模拟 AI 等待。677 次查询错误 0，整体查询 P95 48.28 ms；两次上传均返回 202，分别约 2.71、2.71 秒；负载测试全流程 4.95 秒。接口调用使用同进程 ASGI，不经过网络或静态服务代理，未调用真实 Office/AI；该耗时不代表真实完整审核耗时，也不保证服务器指标。结果记录在 `outputs/review-load-check.json`，场景见 `backend/tests/review_load_check.py`。
+独立负载检查 `backend/tests/review_load_check.py` 使用临时 SQLite 库、10 个查询客户端和两次并发上传，覆盖落盘、解压、受控解析子进程、XLSX 报告导出及模拟 AI 等待。ZIP 至少 40 MiB，包含嵌有约 20 MiB PNG 的 DOCX、同一张独立 PNG 附件、7,500 数据行的 XLSX 和 12 页 PDF。三份文档分别交给隔离文档服务解析，单文件都在 40 MiB 限额内。运行前配置测试专用的 `DOCUMENT_SERVICE_URL` 和 `DOCUMENT_SERVICE_TOKEN`。结果写入 `outputs/review-load-check.json`。
+
+旧版负载样例曾在 42,026,878 字节 ZIP 下测得 677 次查询零错误，整体查询 P95 为 48.28 ms，两次上传均返回 202，各约 2.71 秒，全流程 4.95 秒。该次测量使用同进程 ASGI，未调用真实 Office 或 AI，不能据此推算当前文档服务和线上审核耗时。
 
 增量部署保留生产 `.env`、`data/`、`uploads/` 和 `outputs/`，仅更新代码及所需离线依赖；本次异步上传没有新增依赖。后端启动自动创建 `review_uploads` 表和索引，并给旧 SQLite 表补充可空任务进度字段、审核汇总缓存及摘要通知字段，保留历史记录。类别/名称升级还会补充 `review_domain`、上传/任务的名称快照以及 `systems.normalized_alias`，规范化已有登记名/别名并创建索引；同名查询按索引检索，不逐个加载全部系统。Windows 必须具备 pywin32 的 Office COM、Job Object、Mutex 模块，即使禁用 Office 自动化也需要 Job/Mutex；启动器和离线脚本均检查这些依赖。
 
@@ -680,7 +698,7 @@ CheckResult 包含检查项 `item_name`、`pass`、`review_status`、`score`、`
 
 ## 请求示例
 
-以下为 Bash 风格的 curl 示例；PowerShell 可使用 `curl.exe` 并按当前终端调整 JSON 引号。替换 ID 与文件路径后使用；未声明请求体的 GET、force-pass 不需要 body。负责人 PUT、别名 PUT 和上传会话 POST 使用 `application/json`，内容 PUT 使用 `application/zip` 原始二进制；仅下方标明 legacy 的调用使用 multipart。
+以下为 Bash 风格的 curl 示例；PowerShell 可使用 `curl.exe` 并按当前终端调整 JSON 引号。替换 ID 与文件路径后使用。GET 不需要请求体。人工确认 POST、负责人 PUT、别名 PUT 和上传会话 POST 使用 `application/json`，内容 PUT 使用 `application/zip` 原始二进制；仅下方标明 legacy 的调用使用 multipart。
 
 ```bash
 curl -X POST http://localhost:8000/api/review-uploads -H 'Content-Type: application/json' -d '{"task_type":"recheck","system_id":1,"base_run_id":14,"file_name":"supplement.zip","file_size":41943040}'
@@ -694,7 +712,7 @@ curl -X DELETE http://localhost:8000/api/review-uploads/UPLOAD_ID
 ```bash
 curl http://localhost:8000/api/systems
 curl -X PUT http://localhost:8000/api/systems/1/alias -H 'Content-Type: application/json' -d '{"alias":"订单生产系统"}'
-curl -X PUT http://localhost:8000/api/systems/1/contacts -H 'Content-Type: application/json' -d '{"contacts":[{"name":"运维负责人","email":"ops@example.com","enabled":true}]}'
+curl -X PUT http://localhost:8000/api/systems/1/contacts -H 'Content-Type: application/json' -d '{"version":3,"contacts":[{"address_book_contact_id":17,"address_book_version":"REPLACE_WITH_VERSION","enabled":true}]}'
 curl -F 'file=@materials.zip' http://localhost:8000/api/systems/1/review/full
 curl -F 'file=@supplement.zip' http://localhost:8000/api/systems/1/recheck
 curl http://localhost:8000/api/review-tasks/1
@@ -706,7 +724,7 @@ curl http://localhost:8000/api/review-runs/1/items/10/evidence
 curl -f -o evidence.pdf http://localhost:8000/api/review-runs/1/items/10/evidence/EVIDENCE_ID/preview.pdf
 curl -f -o report.pdf http://localhost:8000/api/review-runs/1/report.pdf
 curl -f -o report.xlsx http://localhost:8000/api/review-runs/1/report.xlsx
-curl -X POST 'http://localhost:8000/api/systems/1/force-pass?review_domain=B'
+curl -X POST 'http://localhost:8000/api/systems/1/force-pass?review_domain=B&base_run_id=1' -H 'Content-Type: application/json' -d '{"reason":"已复核原件"}'
 curl http://localhost:8000/api/systems/1/contacts
 ```
 

@@ -310,6 +310,7 @@ def create_frontend_app(dist_dir=None, api_target=None, transport=None):
             Route("/api", proxy_api, methods=PROXY_METHODS),
             Route("/api/{path:path}", proxy_api, methods=PROXY_METHODS),
             Route("/settings", settings_page, methods=["GET", "HEAD"]),
+            Route("/settings/", settings_page, methods=["GET", "HEAD"]),
             Mount("/", app=static_app),
         ],
     )

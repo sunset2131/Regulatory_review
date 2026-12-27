@@ -119,17 +119,22 @@ class FrontendServerTests(unittest.TestCase):
             self.assertEqual(index.status_code, 200)
             self.assertEqual(index.headers["cache-control"], "no-store")
             self.assertNotIn("/@vite/client", index.text)
-            settings = client.get("/settings")
-            self.assertEqual(settings.status_code, 200)
-            self.assertEqual(settings.headers["cache-control"], "no-store")
-            self.assertEqual(index.text, settings.text)
+            for path in ("/settings", "/settings/", "/settings?group=mail", "/settings/?group=mail"):
+                settings = client.get(path, follow_redirects=False)
+                self.assertEqual(settings.status_code, 200, path)
+                self.assertNotIn("location", settings.headers)
+                self.assertEqual(settings.headers["cache-control"], "no-store")
+                self.assertEqual(index.text, settings.text)
+                headers = client.head(path, follow_redirects=False)
+                self.assertEqual((headers.status_code, headers.content), (200, b""))
+                self.assertEqual(client.post(path, follow_redirects=False).status_code, 405)
             asset = client.get("/assets/index-abc123.js")
             self.assertEqual(asset.status_code, 200)
             self.assertEqual(asset.headers["content-encoding"], "gzip")
             self.assertIn("immutable", asset.headers["cache-control"])
             self.assertEqual(asset.text, (self.dist / "assets" / "index-abc123.js").read_text())
             self.assertEqual(client.head("/assets/index-abc123.js").content, b"")
-            for path in ("/src/main.js", "/@vite/client", "/.env", "/%2e%2e/.env", "/assets/missing.js"):
+            for path in ("/src/main.js", "/@vite/client", "/.env", "/%2e%2e/.env", "/assets/missing.js", "/settings/missing"):
                 self.assertEqual(client.get(path).status_code, 404, path)
 
     def test_release_check_rejects_missing_entry_asset(self):

@@ -18,7 +18,7 @@ from services.asset_ledger import validation
 from services.asset_ledger.review_assets import RULES_VERSION, admitted_rows
 from db.transactions import begin_write
 from pipeline.orchestrator import run as run_pipeline
-from services.contact_service import stage_replace_system_contacts
+from services.contact_service import ContactValidationError, stage_replace_system_contacts
 from services.document_service_client import DocumentServiceError
 from services.recheck_service import (
     RecheckNotFoundError,
@@ -38,7 +38,8 @@ from services.review_store import (
 from services.review_task_service import mark_task_failed
 from services.workbook_extraction_service import TEMPLATES, extract_workbooks, prepare_run_extractions, stage_run_extractions
 from services.system_identity import SystemIdentityError, ensure_new_name
-from services.review_observability import progress
+from services.review_counts import run_item_count
+from services.review_observability import finish_progress, progress, progress_snapshot
 from services.domain_catalog import business_domain, category_fields, normalize_review_domain, rule_family, stored_review_domain
 from services.review_domain_state import run_domain_condition
 from services.material_domain_action import validate_action
@@ -87,12 +88,14 @@ def run_review_task(
     pipeline_runner: Callable[..., dict] = run_pipeline,
 ) -> None:
     """Run, persist and complete one task; failures become terminal task rows."""
+    outcome = "failed"
     try:
         task_input = _load_task_input(session_factory, task_id)
         progress("reading_archive")
         result = _calculate(task_input, session_factory, pipeline_runner)
         progress("persisting")
         run_id, run_no, system_id = _persist_result(session_factory, task_input, result)
+        outcome = "succeeded"
     except DocumentServiceError as exc:
         logger.warning("review_document_service_failed task_id=%s code=%s status=%s request_id=%s",
                        task_id, exc.code, exc.status, exc.request_id)
@@ -111,6 +114,8 @@ def run_review_task(
             "审核处理失败，请检查材料后重新提交。",
         )
         return
+    finally:
+        finish_progress(task_id, outcome)
 
     logger.info(
         "review_task_succeeded task_id=%s task_type=%s system_id=%s review_run_id=%s",
@@ -299,6 +304,7 @@ def _persist_result(
         raise
     except Exception as exc:
         raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "审核结果保存失败，请重新提交。") from exc
+    observed = progress_snapshot(task_input.id)
     with session_factory() as db:
         begin_write(db)
         try:
@@ -327,11 +333,17 @@ def _persist_result(
                     task_input.source_file_size,
                     prepared=prepared,
                 )
-                contacts = task_input.request_payload.get("contacts")
-                if not isinstance(contacts, list):
-                    raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "负责人参数格式不正确。")
-                if stage_replace_system_contacts(db, system.id, contacts) is None:
-                    raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "负责人保存失败。")
+                # This may be an older queued task, or the selection may have
+                # changed during a long review. Never redirect an old approval.
+                try:
+                    with db.begin_nested():
+                        created = stage_replace_system_contacts(
+                            db, system.id, task_input.request_payload.get("contacts"), version=0,
+                        )
+                        if created is None:
+                            raise ReviewTaskRunError("REVIEW_PERSIST_FAILED", "负责人保存失败。")
+                except ContactValidationError:
+                    task.contact_notice = "名单已变化，审核结果已保留。请重新指定负责人，本轮未发送邮件。"
                 _stage_extractions(db, run, result.get("extractions"), prepared=extractions)
             elif task_input.task_type == "existing_full":
                 if task_input.base_run_id is not None and (system := db.get(System, task_input.system_id)) is not None:
@@ -382,6 +394,9 @@ def _persist_result(
             else:
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务类型不正确。")
 
+            if task.task_type != "new_full" and task.contacts_version != system.contacts_version:
+                task.contact_notice = "审核期间负责人有变动，本轮未发送邮件。请核对系统负责人。"
+            run.notification_contacts_version = None if task.contact_notice else system.contacts_version
             run.material_domain_action = task.material_domain_action
             run.source_review_domain = task.source_review_domain
             run.source_base_run_id = task.source_base_run_id
@@ -421,6 +436,11 @@ def _persist_result(
                                                      current_task_id=task.id, error_type=ReviewTaskRunError)
                 run.domain_switch_applied = True
                 task.domain_switch_applied = True
+            for field, value in observed.items():
+                setattr(task, field, value)
+            item_count = run_item_count(run)
+            if item_count is not None:
+                task.completed_items = task.total_items = item_count
             task.status = "succeeded"
             task.phase = "completed"
             task.phase_label = "审核完成"

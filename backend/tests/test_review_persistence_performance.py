@@ -59,6 +59,8 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
             return system.id, run.id
 
     def _task(self, task_type="new_full", system_id=None, base_run_id=None):
+        from directory_fixture import directory_selection
+        contacts = directory_selection(self.Session) if not system_id else []
         with self.Session() as db:
             task = ReviewTask(
                 task_type=task_type, status="running", system_id=system_id, base_run_id=base_run_id,
@@ -67,7 +69,7 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
             )
             db.add(task)
             db.commit()
-            return runner.TaskInput(task.id, task_type, system_id, base_run_id, "fixture.zip", 3, Path("fixture.zip"), {"contacts": [{"name": "Owner", "email": "owner@example.com", "enabled": True}]})
+            return runner.TaskInput(task.id, task_type, system_id, base_run_id, "fixture.zip", 3, Path("fixture.zip"), {"contacts": contacts})
 
     def test_existing_full_adds_domain_and_keeps_identity(self):
         system_id, base_run_id = self._seed()
@@ -114,7 +116,7 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
             with self.Session() as db, \
                  patch.object(store, "_report_for_storage", side_effect=verify_preparation(store._report_for_storage)), \
                  patch.object(extraction, "_json", side_effect=verify_preparation(extraction._json)):
-                result = force_pass.force_pass_system(db, system_id)
+                result = force_pass.force_pass_system(db, system_id, "B", base_run_id, username="reviewer")
                 self.assertEqual(result["run"]["run_no"], 2)
                 self.assertTrue(locked)
                 for kind in (WorkbookExtraction, K8SWorkbookExtraction):
@@ -138,7 +140,7 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
 
         with self.Session() as db, patch.object(force_pass, "prepare_run_extractions", side_effect=prepare):
             with self.assertRaises(force_pass.ForcePassError) as caught:
-                force_pass.force_pass_system(db, system_id)
+                force_pass.force_pass_system(db, system_id, "B", base_run_id, username="reviewer")
             self.assertEqual(caught.exception.status_code, 409)
             self.assertEqual(db.get(System, system_id).latest_run_id, base_run_id)
             self.assertEqual(db.query(ReviewRun).count(), 1)
@@ -154,10 +156,27 @@ class ReviewPersistencePerformanceTest(unittest.TestCase):
 
         with self.Session() as db, patch.object(force_pass, "prepare_run_extractions", side_effect=prepare):
             with self.assertRaises(force_pass.ForcePassError) as caught:
-                force_pass.force_pass_system(db, system_id)
+                force_pass.force_pass_system(db, system_id, "B", base_run_id, username="reviewer")
             self.assertEqual(caught.exception.status_code, 409)
             self.assertNotEqual(db.get(System, system_id).latest_run_id, base_run_id)
             self.assertEqual(db.query(ReviewRun).count(), 2)
+
+    def test_force_pass_rechecks_same_run_status_after_preparation(self):
+        system_id, base_run_id = self._seed()
+        original = force_pass.prepare_run_extractions
+
+        def prepare(*args, **kwargs):
+            rows = original(*args, **kwargs)
+            with self.Session.begin() as competing:
+                competing.get(ReviewRun, base_run_id).status = "passed"
+            return rows
+
+        with self.Session() as db, patch.object(force_pass, "prepare_run_extractions", side_effect=prepare):
+            with self.assertRaises(force_pass.ForcePassError) as caught:
+                force_pass.force_pass_system(db, system_id, "B", base_run_id, username="reviewer")
+            self.assertEqual(caught.exception.status_code, 409)
+            self.assertEqual(db.query(ReviewRun).count(), 1)
+            self.assertEqual(db.query(ReviewMilestoneSummary).count(), 1)
 
     def _after_preparation(self, action):
         original = runner._prepare_result

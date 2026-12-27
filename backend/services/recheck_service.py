@@ -170,6 +170,7 @@ def merge_recheck_report(
         **category_fields(previous_report.get("review_domain") or raw_report.get("review_domain") or previous_report.get("domain") or raw_report.get("domain") or "未知"),
     }
     merged_report = build_report(domain_info, merged_items, coverage)
+    merged_report["summary"]["rechecked_item_count"] = len(target_set.intersection(raw_by_name))
     merged_report["review_scope"] = "merged"
     merged_report["recheck_scope"] = "partial"
     merged_report["target_item_names"] = list(target_item_names)

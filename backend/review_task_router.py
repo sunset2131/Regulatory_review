@@ -10,6 +10,7 @@ from pathlib import Path
 
 import anyio
 
+from sqlalchemy import select, text
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -19,6 +20,7 @@ from starlette.requests import ClientDisconnect
 from config import REVIEW_MAX_UPLOAD_BYTES, UPLOAD_DIR, setting
 from db.session import SessionLocal, read_sessions
 from db.models import System
+from services.review_domain_replacement import preview_domain_replacement
 from services.contact_service import ContactValidationError, validate_contacts_payload
 from services.recheck_service import RecheckNotFoundError, RecheckStateError, get_recheck_basis
 from services.review_task_service import (
@@ -68,6 +70,25 @@ def check_system_name(system_name: str = Query(..., min_length=1, max_length=200
         return JSONResponse(content={"items": name_conflicts(db, name)}, headers={"Cache-Control": "no-store"})
 
 
+@router.get("/systems/{system_id}/domain-replacement/preview")
+def domain_replacement_preview(
+    system_id: int, source_review_domain: str, target_review_domain: str, source_base_run_id: int = Query(..., gt=0),
+):
+    with read_sessions(SessionLocal)() as db:
+        # All counts, including ledger and delivery rows, describe one snapshot.
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        if db.scalar(select(System.id).where(System.id == system_id)) is None:
+            raise HTTPException(status_code=404, detail={"code": "SYSTEM_NOT_FOUND", "message": "系统不存在。"})
+        try:
+            result = preview_domain_replacement(
+                db, system_id, source_review_domain, target_review_domain, source_base_run_id, error_type=ReviewUploadError,
+            )
+        except ReviewUploadError as exc:
+            _raise_upload_error(exc)
+    return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/review-uploads", status_code=201)
 async def create_review_upload(payload: dict, request: Request):
     task_type = payload.get("task_type")
@@ -82,7 +103,7 @@ async def create_review_upload(payload: dict, request: Request):
         try:
             contacts = validate_contacts_payload(contacts or [])
         except ContactValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(exc.status_code, detail={"code": exc.code, "message": str(exc)}) from None
     elif contacts not in (None, []):
         raise HTTPException(status_code=400, detail="已有系统上传不允许提交负责人信息。")
     try:
@@ -233,7 +254,7 @@ async def submit_new_full_review(
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="负责人 JSON 格式不正确")
     except ContactValidationError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": str(exc)}) from None
     return await _submit_task(
         request=request,
         file=file,

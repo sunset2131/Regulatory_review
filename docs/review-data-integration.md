@@ -1,6 +1,6 @@
 # 纳管审核数据只读集成接口
 
-基础查询见[原 8 个接口](review-data-integration-api-table.md)。按名称、轮次、检查项或跨系统批量读取详细值见[审核明细接口表](review-data-integration-expanded-api-table.md)。
+对接方请使用[纳管平台对外只读接口文档](review-data-integration-api-table.md)，其中 01–08 为基础接口，09–15 为明细接口。本文供平台管理员配置授权和排查接入问题。
 
 ## 开通审核明细
 
@@ -63,12 +63,12 @@ $bytes = [byte[]]::new(32)
 
 内网 HTTP 可以调用本接口，不会因协议为 HTTP 被拒绝。但 HTTP 会以明文传输 Bearer 凭证和响应数据，仅应在可信内网或受保护的专网中使用；网络路径若可能被监听，应使用 HTTPS 或 VPN。来源 IP/CIDR 校验和独立凭证仍然生效。
 
-## 3. 通用约定
+## 3. 基础接口约定
 
 - 请求头：`Authorization: Bearer <只读凭证>`、`Accept: application/json`。
 - 仅允许 `GET`。本接口接受 HTTP 和 HTTPS；HTTP 仅建议用于可信内网/专网，凭证与响应不会被 HTTP 加密。
 - 接口版本前缀：`/api/integration/v1`。所有成功响应含 `schema_version: 1`，并设置 `Cache-Control: no-store`。
-- 所有列表支持 `offset`（默认 0，最大 1,000,000）和 `limit`（默认 100，最大 200）。系统按 ID、审核轮次按 `run_no desc, id desc`、检查项按 ID、资产记录按 ID 稳定排序。
+- 基础接口中分页列表支持 `offset`（默认 0，最大 1,000,000）和 `limit`（默认 100，最大 200）。系统按 ID、审核轮次按 `run_no desc, id desc`、检查项按 ID、资产记录按 ID 稳定排序。
 - 不授权的系统、材料域或不属于路径系统/域的轮次统一返回 `404 INTEGRATION_RESOURCE_NOT_FOUND`，避免通过 ID 枚举探测数据。
 - 请求凭证按“凭证指纹 + 来源 IP”限流，超过 120 次/分钟返回 `429 AUTH_RATE_LIMITED` 和 `Retry-After: 60`。
 - 服务凭证只影响新集成路由，不会授权现有 `/api/systems`、报告、设置、上传、台账写入等接口。
@@ -84,7 +84,7 @@ Invoke-RestMethod "$base/api/integration/v1/systems" -Headers $headers
 
 不要将真实凭证直接粘贴到命令行历史、聊天、工单或日志中。
 
-## 4. 接口目录
+## 4. 基础接口目录
 
 ### 4.1 可见系统
 
@@ -182,7 +182,7 @@ Invoke-RestMethod "$base/api/integration/v1/systems" -Headers $headers
 
 ## 6. 既有接口的处理边界
 
-普通管理员页面 API 仍使用平台登录会话。现有 `AUTH_ASSET_LEDGER_TOKEN` 只按原台账授权规则使用，包含写入/失效能力，**不得交给只读集成调用方**。不将全局系统、运行状态、原始审核、证据、材料提取、监控命令、AI 对话、报告导出和任务操作接口开放给集成 Bearer。
+普通管理员页面 API 仍使用平台登录会话。现有 `AUTH_ASSET_LEDGER_TOKEN` 只按原台账授权规则使用，包含写入/失效能力，**不得交给只读集成调用方**。只读凭据仅可访问[对外接口目录](review-data-integration-api-table.md#接口目录)中授权的路径。已开通明细权限时，可读取过滤后的证据、清单、监控参考和任务进度。管理端原始接口、审核报告下载和任务操作仍不开放。
 
 ## 7. 服务器与运维准备清单
 

@@ -13,13 +13,15 @@ from uuid import uuid4
 
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import sessionmaker
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from db.models import AddressBookContact, Base, ReviewItem, ReviewMilestoneSummary, ReviewRun, ReviewTask, ReviewUpload, System, WorkbookExtraction
-from db.schema import require_current_schema, upgrade_schema
+from db.models import AddressBookContact, Base, ReviewItem, ReviewManualConfirmation, ReviewMilestoneSummary, ReviewRun, ReviewTask, ReviewUpload, System, WorkbookExtraction
+from directory_fixture import directory_selection
+from db.schema import migration_config, require_current_schema, upgrade_schema
 from db.sqlite_transfer import TransferError, transfer
 from db.transactions import begin_write
 from services.milestone_summary_service import claim_next_summary, ensure_milestone_summary
@@ -66,6 +68,39 @@ class PostgreSQLTests(unittest.TestCase):
             differences = compare_metadata(MigrationContext.configure(connection), Base.metadata)
         self.assertEqual([], differences)
 
+    def test_manual_confirmation_upgrade_preserves_history_and_refuses_destructive_downgrade(self):
+        def downgrade():
+            with self.engine.begin() as connection:
+                config = migration_config()
+                config.attributes["connection"] = connection
+                command.downgrade(config, "20261223_01")
+
+        # Seed through the current mappings. The earlier revision deliberately
+        # lacks the newly added per-run notification version.
+        with self.Session() as db:
+            _, old = self.make_run(db)
+            old.review_type = "force_pass"
+            old.status = "passed"
+            old.merged_report_json = '{"manual_confirmation":{"username":"forged","reason":"old"}}'
+            db.commit()
+            before = old.merged_report_json
+        downgrade()
+        self.assertNotIn("review_manual_confirmations", inspect(self.engine).get_table_names())
+        upgrade_schema(self.engine)
+        require_current_schema(self.engine)
+        from services.review_store import get_review_run_detail
+        with self.Session() as db:
+            self.assertEqual(db.get(ReviewRun, old.id).merged_report_json, before)
+            self.assertNotIn("manual_confirmation", get_review_run_detail(db, old.id)["report"])
+            self.assertEqual(db.query(ReviewManualConfirmation).count(), 0)
+            db.add(ReviewManualConfirmation(review_run_id=old.id, username="someone", reason=None))
+            db.commit()
+        with self.assertRaisesRegex(RuntimeError, "已有人工确认记录"):
+            downgrade()
+        require_current_schema(self.engine)
+        with self.Session() as db:
+            self.assertEqual(db.query(ReviewManualConfirmation).one().username, "someone")
+
     def test_workbook_sheet_projection_and_invalid_legacy_json(self):
         from services.workbook_extraction_service import list_run_extractions
 
@@ -94,8 +129,9 @@ class PostgreSQLTests(unittest.TestCase):
         self.assertNotIn("alembic_version", inspect(self.engine).get_table_names())
 
     def test_upload_to_queue_and_claim(self):
+        selection = directory_selection(self.Session)
         with self.Session() as db:
-            upload = create_upload(db, task_type="new_full", system_id=None, base_run_id=None, file_name="test.zip", file_size=128, contacts=[], review_domain="B", system_name="上传测试")
+            upload = create_upload(db, task_type="new_full", system_id=None, base_run_id=None, file_name="test.zip", file_size=128, contacts=selection, review_domain="B", system_name="上传测试")
             upload_id = upload.id
             begin_upload(db, upload_id)
             db.rollback()
@@ -108,11 +144,12 @@ class PostgreSQLTests(unittest.TestCase):
         self.assertIsNone(claim_next_task(self.Session))
 
     def test_pending_confirmation_and_cancellation_serialize(self):
+        selection = directory_selection(self.Session)
         root = Path(self.directory.name)
         with patch.object(upload_service, "UPLOAD_DIR", root):
             with self.Session() as db:
                 upload = create_upload(db, task_type="new_full", system_id=None, base_run_id=None,
-                                       file_name="test.zip", file_size=128, contacts=[])
+                                       file_name="test.zip", file_size=128, contacts=selection)
                 upload_id = upload.id
                 begin_upload(db, upload_id)
                 db.rollback()
@@ -151,13 +188,14 @@ class PostgreSQLTests(unittest.TestCase):
                 self.assertEqual(upload.review_task_id is not None, upload.status == "review_queued")
 
     def test_duplicate_name_concurrent_submission(self):
+        selection = directory_selection(self.Session)
         barrier = threading.Barrier(2)
         def create():
             from services.review_upload_service import ReviewUploadError
             with self.Session() as db:
                 barrier.wait(timeout=5)
                 try:
-                    create_upload(db, task_type="new_full", system_id=None, base_run_id=None, file_name="test.zip", file_size=128, contacts=[], review_domain="B", system_name="同名并发")
+                    create_upload(db, task_type="new_full", system_id=None, base_run_id=None, file_name="test.zip", file_size=128, contacts=selection, review_domain="B", system_name="同名并发")
                     return "created"
                 except ReviewUploadError:
                     return "conflict"
@@ -166,9 +204,10 @@ class PostgreSQLTests(unittest.TestCase):
         self.assertCountEqual(["created", "conflict"], results)
 
     def test_cancel_does_not_allow_progress(self):
+        selection = directory_selection(self.Session)
         from services.review_upload_service import ReviewUploadError
         with self.Session() as db:
-            upload = create_upload(db, task_type="new_full", system_id=None, base_run_id=None, file_name="test.zip", file_size=128, contacts=[], review_domain="B", system_name="取消测试")
+            upload = create_upload(db, task_type="new_full", system_id=None, base_run_id=None, file_name="test.zip", file_size=128, contacts=selection, review_domain="B", system_name="取消测试")
             upload_id = upload.id
             cancel_upload(db, upload_id)
             db.rollback()
@@ -193,10 +232,59 @@ class PostgreSQLTests(unittest.TestCase):
         with self.Session() as db:
             result = save_full_review(db, report, "test.zip", 10)
             system_id = result["system"]["id"]
-            forced = force_pass_system(db, system_id, "B")
+            forced = force_pass_system(db, system_id, "B", result["run"]["id"], username="reviewer")
             self.assertEqual(2, forced["run"]["run_no"])
             self.assertEqual("passed", forced["run"]["status"])
             self.assertIsNotNone(list_run_extractions(db, system_id, review_domain="all"))
+
+    def test_concurrent_force_pass_publishes_one_run_notification_and_sync(self):
+        from services import force_pass_service
+        with self.Session() as db:
+            system, base = self.make_run(db)
+            system_id, base_id = system.id, base.id
+        ready = threading.Barrier(2, timeout=5)
+
+        def lock_after_both_reads(db):
+            ready.wait()
+            begin_write(db)
+
+        def confirm(actor):
+            with self.Session() as db:
+                try:
+                    force_pass_service.force_pass_system(db, system_id, "B", base_id, username=actor, reason=actor + " checked")
+                    return 200
+                except force_pass_service.ForcePassError as exc:
+                    return exc.status_code
+
+        with (patch.object(force_pass_service, "begin_write", side_effect=lock_after_both_reads),
+              ThreadPoolExecutor(max_workers=2) as pool):
+            actors = ["alice", "bob"]
+            statuses = list(pool.map(confirm, actors))
+            self.assertCountEqual(statuses, [200, 409])
+            winner = actors[statuses.index(200)]
+        with self.Session() as db:
+            confirmed = db.query(ReviewRun).filter_by(review_type="force_pass").one()
+            decision = db.query(ReviewManualConfirmation).one()
+            self.assertEqual((decision.review_run_id, decision.username, decision.reason),
+                             (confirmed.id, winner, winner + " checked"))
+            self.assertEqual(db.get(System, system_id).latest_run_id, confirmed.id)
+            summary = db.query(ReviewMilestoneSummary).one()
+            self.assertEqual(summary.review_run_id, confirmed.id)
+            self.assertTrue(summary.notification_requested)
+            self.assertFalse(summary.notification_dispatched)
+            self.assertEqual(db.scalars(text("SELECT run_id FROM asset.asset_ledger_sync_jobs")).all(), [confirmed.id])
+
+    def test_manual_confirmation_keeps_snapshot_only_runs_out_of_ledger(self):
+        from services.force_pass_service import force_pass_system
+        with self.Session() as db:
+            system, base = self.make_run(db)
+            base.raw_report_json = '{"asset_review_version":"snapshot-only"}'
+            db.commit()
+            saved = force_pass_system(db, system.id, "B", base.id, username="reviewer", reason="已复核")
+            confirmed = db.get(ReviewRun, saved["run"]["id"])
+            self.assertEqual(json.loads(confirmed.raw_report_json)["asset_review_version"], "snapshot-only")
+            self.assertEqual(db.query(ReviewManualConfirmation).one().review_run_id, confirmed.id)
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM asset.asset_ledger_sync_jobs")), 0)
 
     def test_summary_processing(self):
         from services.milestone_summary_service import process_milestone_summary
@@ -226,7 +314,7 @@ class PostgreSQLTests(unittest.TestCase):
         with zipfile.ZipFile(root / "test.zip", "w") as archive:
             archive.writestr("test.txt", "隔离验证")
         with self.Session() as db:
-            task = create_review_task(db, task_type="new_full", system_id=None, base_run_id=None, source_file_name="test.zip", source_file_path="test.zip", source_file_size=128, request_payload={"contacts": [{"name": "测试负责人", "email": "owner@example.invalid", "enabled": True}]}, requested_review_domain="B", system_name="后台流程测试")
+            task = create_review_task(db, task_type="new_full", system_id=None, base_run_id=None, source_file_name="test.zip", source_file_path="test.zip", source_file_size=128, request_payload={"contacts": directory_selection(self.Session, "owner@example.invalid")}, requested_review_domain="B", system_name="后台流程测试")
             task_id = task.id
         self.assertEqual(task_id, claim_next_task(self.Session))
         report = {"system_name": "后台流程测试", "domain": "B", "review_domain": "B", "summary": {"total": 1, "passed": 1, "failed": 0, "average_score": 90}, "check_results": [{"item_name": "统一服务台", "pass": True, "score": 90}], "coverage": {}}
@@ -246,6 +334,7 @@ class PostgreSQLTests(unittest.TestCase):
             db.commit()
             self.assertEqual(1, list_system_review_items(db, system.id, status="warning")["total"])
             self.assertEqual(1, list_system_review_items(db, system.id, status="passed")["total"])
+            self.assertEqual([run.id], list_system_review_items(db, system.id, status="failed", offset=50)["run_ids"])
 
     def sqlite_source(self):
         path = Path(self.directory.name) / "source.db"
@@ -409,6 +498,60 @@ class PostgreSQLTests(unittest.TestCase):
             upload = db.get(ReviewUpload, "legacy-upload")
             self.assertEqual("cancelled", upload.status)
             self.assertIsNone(upload.preflight_json)
+
+    def test_single_primary_connection_mails_once_across_reservation_and_guards(self):
+        from db.models import ReviewNotification
+        from directory_fixture import add_linked_owner
+        from services.contact_delivery_lock import lock_contact_changes
+        from services.notification_service import send_review_run_notification
+        from services.review_domain_lock import try_lock_domain_mail
+
+        with self.Session() as db:
+            system, run = self.make_run(db)
+            for suffix in ("a", "b"):
+                add_linked_owner(db, system.id, f"{suffix}@example.test")
+            run.notification_contacts_version = system.contacts_version
+            db.commit()
+            system_id, run_id = system.id, run.id
+        primary = create_engine(self.engine.url, pool_size=1, max_overflow=0, pool_timeout=0.5, hide_parameters=True)
+        deliver = sessionmaker(primary)
+        observed = []
+
+        def smtp(**kwargs):
+            # Observe the durable intent and the cross-transaction locks
+            # from a different database client while SMTP is in progress.
+            with self.Session() as observer:
+                status = observer.scalar(select(ReviewNotification.status).where(
+                    ReviewNotification.email == kwargs["to_addresses"][0]))
+                observed.append((status, lock_contact_changes(observer, [system_id]),
+                                 try_lock_domain_mail(observer, system_id, "B")))
+
+        try:
+            with patch("services.notification_service.NOTIFICATION_ENABLED", True), \
+                 patch("services.notification_service.build_review_pdf", return_value=b"%PDF"), \
+                 patch("services.notification_service.send_email", side_effect=smtp):
+                with deliver() as db:
+                    outcome = send_review_run_notification(db, run_id)
+                    self.assertEqual(outcome["sent"], 2, outcome)
+                with deliver() as db:
+                    self.assertEqual(send_review_run_notification(db, run_id)["reason"], "already_attempted")
+            self.assertEqual(observed, [("unknown", False, False)] * 2)
+            self.assertEqual(primary.pool.checkedout(), 0)
+        finally:
+            primary.dispose()
+        with self.Session() as db:
+            self.assertEqual(db.scalars(select(ReviewNotification.status)).all(), ["sent", "sent"])
+            self.assertTrue(lock_contact_changes(db, [system_id]))
+            self.assertTrue(try_lock_domain_mail(db, system_id, "B"))
+
+    def test_recipient_lock_is_scoped_and_released_after_transaction(self):
+        from services.contact_delivery_lock import lock_contact_changes
+        with self.Session() as one, self.Session() as two:
+            self.assertTrue(lock_contact_changes(one, [42]))
+            self.assertTrue(lock_contact_changes(two, [41]))
+            self.assertFalse(lock_contact_changes(two, [42]))
+            one.commit()
+            self.assertTrue(lock_contact_changes(two, [42]))
 
     def test_write_lock_blocks_other_writer_not_reader(self):
         with self.Session() as first, self.Session() as second:

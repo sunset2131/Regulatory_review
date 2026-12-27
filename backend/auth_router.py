@@ -273,7 +273,7 @@ def _limit_integration_request(token_digest, address):
 def _state(session=None):
     if session is None:
         return {"state": "anonymous"}
-    return {"state": session.state, "username": auth.ADMIN}
+    return {"state": session.state, "username": session.username}
 
 
 def _result(request, issued=None, *, clear=False):

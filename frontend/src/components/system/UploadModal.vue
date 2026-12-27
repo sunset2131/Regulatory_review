@@ -1,330 +1,282 @@
 <template>
   <AppModal
     :model-value="modelValue"
+    :close-on-back="false"
     width="xl"
     :title="title"
     :subtitle="subtitle"
     @update:model-value="closeModal"
   >
     <div class="flex flex-col gap-3.5">
-      <!-- 待确认置顶：先给出要决定的事、已收到的 ZIP 与跳过旧格式的后果，再列完整相对路径。 -->
-      <section
-        ref="confirmationRef"
-        v-if="confirmation"
-        class="overflow-hidden rounded-[var(--radius-card)] border border-amber-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
-        aria-labelledby="upload-confirmation-heading"
-        :aria-busy="confirmationBusy"
-      >
-        <header class="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 border-b border-amber-200/60 bg-amber-50/60 px-4 py-3">
-          <div class="flex min-w-0 items-start gap-2.5">
-            <span class="chip h-9 w-9 bg-amber-100/80 text-amber-700 ring-1 ring-amber-200/60">
-              <FileWarning :size="17" />
-            </span>
-            <div class="min-w-0">
-              <h3 id="upload-confirmation-heading" class="text-sm leading-5 font-semibold text-amber-900">{{ confirmationHeading }}</h3>
-              <p class="mt-0.5 text-xs leading-5 text-amber-800/80">{{ confirmationLead }}</p>
-            </div>
+      <section v-if="confirmation" ref="confirmationRef" aria-labelledby="upload-confirmation-heading" :aria-busy="confirmationBusy">
+        <Card class="gap-3 p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 id="upload-confirmation-heading" class="flex items-center gap-2 text-sm font-semibold">
+              <FileWarning class="size-4" aria-hidden="true" />
+              {{ confirmationHeading }}
+            </h3>
+            <Badge :variant="confirmationBusy ? 'info' : 'warning'" aria-live="polite">
+              {{ confirmation.confirming ? '正在创建审核任务…' : confirmation.discarding ? '正在释放压缩包…' : confirmation.canContinue ? '待确认' : '需重新上传' }}
+            </Badge>
           </div>
-          <!-- 处理中/待确认共用一枚状态徽章，确认与取消的短暂反馈不额外占一行。 -->
-          <span
-            class="badge shrink-0 border transition-colors"
-            :class="confirmationBusy ? 'border-blue-200 bg-blue-50 text-blue-700' : 'border-amber-200 bg-white text-amber-700'"
-            aria-live="polite"
-          >
-            <LoaderCircle v-if="confirmationBusy" :size="11" class="animate-spin" />
-            {{ confirmation.confirming ? '正在创建审核任务…' : confirmation.discarding ? '正在释放压缩包…' : confirmation.canContinue ? '待确认' : '需重新上传' }}
-          </span>
-        </header>
+          <p class="text-sm leading-6">{{ confirmationLead }}</p>
 
-        <div class="space-y-3 px-4 py-3.5">
-          <!-- 已收到的 ZIP：文件名按完整内容换行，长中文名不截断。 -->
-          <div class="flex items-start gap-2.5 rounded-[var(--radius-ctl)] border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
-            <FileArchive :size="15" class="mt-0.5 shrink-0 text-slate-400" />
-            <div class="min-w-0 flex-1">
-              <p class="text-[11px] font-medium text-slate-500">已收到的压缩包</p>
-              <p class="mt-0.5 text-xs leading-5 font-semibold break-all text-slate-800">{{ confirmation.fileName }}</p>
-              <p class="mt-0.5 text-[11px] leading-4 text-slate-500">{{ formatBytes(confirmation.fileSize) }} · 已暂存</p>
-            </div>
-          </div>
+          <Item variant="muted" size="sm" class="flex-nowrap">
+            <FileArchive class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <ItemContent class="min-w-0">
+              <ItemTitle class="line-clamp-none break-all">{{ confirmation.fileName }}</ItemTitle>
+              <ItemDescription>已收到的压缩包 · {{ formatBytes(confirmation.fileSize) }} · 已暂存</ItemDescription>
+            </ItemContent>
+          </Item>
 
-          <!-- 路径清单：目录用浅色、文件名用深色，完整相对路径整行换行，同名不同目录可逐项对照。 -->
-          <div v-if="legacyPathRows.length" class="overflow-hidden rounded-[var(--radius-ctl)] border border-amber-200/70">
-            <div class="flex items-center justify-between gap-2 border-b border-amber-200/60 bg-amber-50/50 px-3 py-1.5">
-              <span class="text-[11px] font-semibold text-amber-900/80">相对路径（目录 / 文件名）</span>
-              <span class="num text-[11px] font-semibold text-amber-700">共 {{ legacyPathRows.length }} 个</span>
+          <!-- 目录与文件名均保留，方便区分不同目录下的同名文件。 -->
+          <div v-if="legacyPathRows.length" class="overflow-hidden rounded-md border border-border">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted px-3 py-2 text-xs font-medium">
+              <span>相对路径（目录 / 文件名）</span>
+              <span class="tabular-nums">共 {{ legacyPathRows.length }} 个</span>
             </div>
-            <ul class="max-h-52 divide-y divide-slate-100 overflow-y-auto bg-white" tabindex="0" aria-label="旧版 Office 文件相对路径">
+            <ul class="max-h-52 divide-y divide-border overflow-y-auto" tabindex="0" aria-label="旧版 Office 文件相对路径">
               <li v-for="row in legacyPathRows" :key="row.key" class="flex items-start gap-2 px-3 py-2">
-                <FileText :size="12" class="mt-1 shrink-0 text-amber-500" />
+                <FileText class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <p class="min-w-0 flex-1 font-mono text-xs leading-5 break-all" :title="row.dir + row.name">
-                  <span v-if="row.dir" class="text-slate-500">{{ row.dir }}</span><span class="font-semibold text-slate-800">{{ row.name }}</span>
+                  <span v-if="row.dir" class="text-muted-foreground">{{ row.dir }}</span><span class="font-semibold">{{ row.name }}</span>
                 </p>
               </li>
             </ul>
           </div>
 
-          <p
-            v-if="confirmation.error"
-            ref="confirmationErrorRef"
-            role="alert"
-            class="flex items-start gap-2 rounded-[var(--radius-ctl)] border border-rose-200 bg-rose-50/80 px-3 py-2.5 text-xs leading-5 font-medium text-rose-700"
-          >
-            <TriangleAlert :size="13" class="mt-0.5 shrink-0" />
-            <span class="min-w-0 break-words">{{ confirmation.error }}</span>
-          </p>
-
-          <div class="space-y-1 text-[11px] leading-5 text-slate-500">
-            <p class="flex items-start gap-1.5">
-              <Info :size="12" class="mt-1 shrink-0 text-slate-400" />
-              <span>修改后重新上传会释放当前压缩包，保留系统与审核类别设置，可直接重新选包。</span>
+          <Alert v-if="confirmation.error" variant="destructive">
+            <TriangleAlert aria-hidden="true" />
+            <p ref="confirmationErrorRef" class="min-w-0 break-words">
+              {{ confirmation.error }}
+              <span v-if="confirmation.contactConflict" class="block">请点“修改后重新上传”取消本次待确认上传，重新选择失效的负责人后再提交。</span>
             </p>
-            <p v-if="mode === 'new' && confirmation.restored && confirmation.canContinue" class="flex items-start gap-1.5">
-              <span class="mt-2 h-1 w-1 shrink-0 rounded-full bg-slate-300" aria-hidden="true" />
-              <span>继续预审沿用本次上传时填写的负责人。</span>
-            </p>
+          </Alert>
+          <div class="space-y-1 text-xs leading-5 text-muted-foreground">
+            <p v-if="confirmation.contactConflict">取消将释放服务端暂存的压缩包。{{ confirmation.restored ? '请重新选择压缩包和负责人。' : '本地文件和其余有效负责人将保留。' }}</p>
+            <p v-else>修改后重新上传会释放当前压缩包，保留系统与审核类别设置，可直接重新选包。</p>
+            <p v-if="mode === 'new' && confirmation.restored && confirmation.canContinue">继续预审沿用本次上传时填写的负责人。</p>
           </div>
-        </div>
+        </Card>
       </section>
 
-      <!-- 系统身份：只在新投递时决定；同名时归入已有系统即成为它的新一轮。 -->
-      <section v-if="mode === 'new'" class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 class="label">系统身份</h3>
-          <span class="text-xs text-[color:var(--color-muted)]">同名系统可归入，成为它的新一轮</span>
-        </div>
+      <Card v-if="mode === 'new'" as="section" class="gap-3 p-4">
+        <Field :data-invalid="Boolean(nameError)">
+          <FieldLabel for="upload-system-name">系统名称</FieldLabel>
+          <InputGroup>
+            <InputGroupInput
+              id="upload-system-name"
+              v-model="systemName"
+              type="text"
+              maxlength="200"
+              placeholder="请输入系统名称"
+              :aria-invalid="Boolean(nameError)"
+              :aria-describedby="nameError ? 'upload-name-hint upload-name-error' : 'upload-name-hint'"
+              :disabled="formLocked"
+            />
+            <InputGroupAddon>
+              <Building2 aria-hidden="true" />
+            </InputGroupAddon>
+            <InputGroupAddon v-if="checkingName" align="inline-end" role="status" class="text-xs">正在检查同名系统</InputGroupAddon>
+          </InputGroup>
+          <FieldDescription id="upload-name-hint">按填写的名称登记，压缩包目录中的名称不会覆盖它。</FieldDescription>
+          <FieldError v-if="nameError" id="upload-name-error">{{ nameError }}</FieldError>
+        </Field>
 
-        <label for="upload-system-name" class="mt-2.5 block text-xs font-medium text-slate-500">系统名称</label>
-        <div class="relative mt-1.5">
-          <input
-            id="upload-system-name"
-            v-model="systemName"
-            type="text"
-            maxlength="200"
-            placeholder="请输入系统名称"
-            class="h-10 w-full rounded-[var(--radius-ctl)] border bg-white pr-9 pl-3 text-sm text-slate-800 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 disabled:bg-slate-50"
-            :class="nameError ? 'border-rose-300 focus:border-rose-400 focus:ring-rose-500/15' : 'border-slate-200'"
+        <Alert v-if="candidates.length" variant="warning" role="group" aria-labelledby="upload-conflict-title" class="gap-2">
+          <AlertTitle id="upload-conflict-title">已存在同名系统</AlertTitle>
+          <AlertDescription class="text-current">选择归入已有系统作为新一轮，或修改上方名称后新建。再次选择可取消。</AlertDescription>
+          <ToggleGroup
+            type="single"
+            orientation="vertical"
+            variant="outline"
+            :spacing="2"
+            :model-value="selectedCandidate?.id ?? null"
             :disabled="formLocked"
+            aria-labelledby="upload-conflict-title"
+            class="w-full min-w-0"
+            @update:model-value="selectCandidate"
           >
-          <LoaderCircle v-if="checkingName" :size="15" class="absolute top-1/2 right-3 -translate-y-1/2 animate-spin text-slate-400" aria-label="正在检查同名系统" />
-        </div>
-        <p class="mt-1.5 text-xs text-[color:var(--color-muted)]">按填写的名称登记；压缩包目录中的名称不会覆盖它。</p>
-        <p v-if="nameError" class="mt-1.5 text-xs text-rose-600">{{ nameError }}</p>
-
-        <div v-if="candidates.length" class="mt-3 rounded-[var(--radius-ctl)] border border-amber-200/70 bg-amber-50/60 p-3">
-          <p class="flex items-center gap-1.5 text-xs font-semibold text-amber-800">
-            <TriangleAlert :size="13" class="shrink-0" />
-            已存在同名系统
-          </p>
-          <p class="mt-1 text-xs leading-5 text-amber-700/90">选择归入已有系统作为新一轮，或修改上方名称后新建。</p>
-          <div class="mt-2.5 flex flex-col gap-1.5">
-            <button
+            <ToggleGroupItem
               v-for="candidate in candidates"
               :key="candidate.id"
-              type="button"
-              class="flex w-full items-start gap-2.5 rounded-[var(--radius-ctl)] border bg-white px-3 py-2 text-left transition-[border-color,background-color,box-shadow]"
-              :class="selectedCandidate?.id === candidate.id
-                ? 'border-blue-400 shadow-[0_0_0_1px_rgba(59,130,246,0.35)]'
-                : 'border-amber-200/70 hover:border-amber-300 hover:bg-amber-50/40'"
-              :disabled="formLocked"
-              @click="toggleCandidate(candidate)"
+              :value="candidate.id"
+              class="h-auto min-w-0 justify-between gap-2 bg-card p-3 text-left whitespace-normal text-foreground data-[state=on]:border-primary data-[state=on]:bg-primary/5"
             >
-              <span
-                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors"
-                :class="selectedCandidate?.id === candidate.id ? 'border-blue-500 bg-blue-500 text-white' : 'border-slate-300 bg-white'"
-              >
-                <Check v-if="selectedCandidate?.id === candidate.id" :size="10" :stroke-width="3.5" />
+              <span class="min-w-0 break-all">
+                <span class="block font-semibold">归入「{{ candidate.display_name || candidate.system_name }}」</span>
+                <span class="mt-0.5 block text-xs text-muted-foreground">{{ candidateSubtitle(candidate) }}</span>
               </span>
-              <span class="min-w-0">
-                <span class="block truncate text-xs font-semibold text-slate-800">归入「{{ candidate.display_name || candidate.system_name }}」</span>
-                <span class="mt-0.5 block truncate text-xs text-slate-500">{{ candidateSubtitle(candidate) }}</span>
-              </span>
-            </button>
-          </div>
-          <p v-if="selectedCandidate" class="mt-2 text-xs leading-5 text-amber-800/90">
-            将作为该系统的新一轮完整审核，保留负责人与历史；下方审核类别决定本轮材料的规则。
+              <Check v-if="selectedCandidate?.id === candidate.id" class="text-primary" aria-hidden="true" />
+            </ToggleGroupItem>
+          </ToggleGroup>
+          <p v-if="selectedCandidate" class="text-xs leading-5">
+            将作为该系统的新一轮完整审核，保留负责人与历史。下方审核类别决定本轮材料的规则。
           </p>
-        </div>
-      </section>
+        </Alert>
+      </Card>
 
-      <!-- 审核类别决定检查项、目录匹配与清单路径，必须与材料一致；已有系统按「该域是否已有轮次」区分新增与更新。 -->
-      <section class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <Card as="section" class="gap-3 p-4">
         <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 class="label">{{ mode === 'recheck' ? '复审材料域' : '材料审核类别' }}</h3>
-          <span v-if="targetSystem" class="text-xs text-[color:var(--color-muted)]">已登记材料域：{{ registeredDomains }}</span>
-          <span v-else class="text-xs text-[color:var(--color-muted)]">必选，决定审核规则与清单路径</span>
+          <h3 id="upload-domain-title" class="text-sm font-semibold">{{ mode === 'recheck' ? '复审材料域' : '材料审核类别' }}</h3>
+          <span class="text-xs text-muted-foreground">{{ targetSystem ? '已登记材料域：' + registeredDomains : '必选，决定审核规则与清单路径' }}</span>
         </div>
-        <div class="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2 xl:grid-cols-4">
-          <button
-            v-for="option in domainOptions"
-            :key="option.value"
-            type="button"
-            class="relative flex flex-col items-start rounded-[var(--radius-ctl)] border px-3 py-2.5 pr-7 text-left transition-[border-color,background-color,box-shadow]"
-            :class="domain === option.value
-              ? 'border-blue-400 bg-blue-50/60 shadow-[0_0_0_1px_rgba(59,130,246,0.35)]'
-              : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'"
-            :disabled="formLocked || !domainSelectable(option.value)"
-            @click="domain = option.value"
-          >
-            <span class="text-xs font-semibold" :class="domain === option.value ? 'text-blue-800' : 'text-slate-700'">{{ option.label }}</span>
-            <span class="mt-1 text-[0.68rem] leading-4" :class="domain === option.value ? 'text-blue-600/90' : 'text-slate-400'">{{ option.affiliation }}</span>
-            <!-- 该域有没有轮次决定了这次是新增还是更新，也决定复审能不能选它 -->
-            <span v-if="domainAction(option.value)" class="mt-1.5 inline-flex w-fit items-center rounded-full border px-1.5 py-0.5 text-[0.62rem] font-semibold" :class="domainActionClass(option.value)">
-              {{ domainAction(option.value) }}
+        <RadioGroup
+          v-model="domain"
+          :disabled="formLocked"
+          aria-labelledby="upload-domain-title"
+          aria-describedby="upload-domain-hint"
+          class="gap-2 sm:grid-cols-2 xl:grid-cols-4"
+        >
+          <Label v-for="option in domainOptions" :key="option.value" class="upload-choice">
+            <RadioGroupItem :value="option.value" :disabled="!domainSelectable(option.value)" class="mt-0.5" />
+            <span class="flex min-w-0 flex-col items-start gap-1 leading-5">
+              <span class="font-semibold">{{ option.label }}</span>
+              <span class="text-xs text-muted-foreground">{{ option.affiliation }}</span>
+              <Badge v-if="domainAction(option.value)" :variant="domainHasRuns(option.value) || !domainSelectable(option.value) ? 'neutral' : 'info'">
+                {{ domainAction(option.value) }}
+              </Badge>
             </span>
-            <CircleCheck v-if="domain === option.value" :size="14" class="absolute top-2.5 right-2.5 shrink-0 text-blue-600" />
-          </button>
-        </div>
-        <p class="mt-2.5 text-xs leading-5 text-slate-500">{{ domainHint }}</p>
-      </section>
-
-      <!-- 目标域不存在时才需要选择操作方式：保留现有域新增，或用目标域替换一个现有域。 -->
-      <section
-        v-if="showMaterialAction"
-        class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
-      >
-        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 class="label">操作方式</h3>
-          <span class="text-xs text-[color:var(--color-muted)]">{{ domainCategoryLabel(domain) }} 尚无可审核历史</span>
-        </div>
-
-        <div class="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-          <button
-            type="button"
-            class="relative flex flex-col items-start rounded-[var(--radius-ctl)] border px-3 py-2.5 pr-7 text-left transition-[border-color,background-color,box-shadow]"
-            :class="materialAction === 'add_domain'
-              ? 'border-blue-400 bg-blue-50/60 shadow-[0_0_0_1px_rgba(59,130,246,0.35)]'
-              : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'"
-            :disabled="formLocked"
-            @click="setMaterialAction('add_domain')"
-          >
-            <span class="text-xs font-semibold" :class="materialAction === 'add_domain' ? 'text-blue-800' : 'text-slate-700'">新增域材料</span>
-            <span class="mt-1 text-[0.68rem] leading-4" :class="materialAction === 'add_domain' ? 'text-blue-600/90' : 'text-slate-400'">
-              保留 {{ registeredDomainValues.length ? registeredDomains : '现有材料域' }}，新增 {{ domainCategoryLabel(domain) }}
-            </span>
-            <CircleCheck v-if="materialAction === 'add_domain'" :size="14" class="absolute top-2.5 right-2.5 shrink-0 text-blue-600" />
-          </button>
-
-          <button
-            v-if="canSwitch"
-            type="button"
-            class="relative flex flex-col items-start rounded-[var(--radius-ctl)] border px-3 py-2.5 pr-7 text-left transition-[border-color,background-color,box-shadow]"
-            :class="materialAction === 'switch_domain'
-              ? 'border-rose-400 bg-rose-50/60 shadow-[0_0_0_1px_rgba(244,63,94,0.3)]'
-              : 'border-slate-200 bg-white hover:border-rose-200 hover:bg-rose-50/40'"
-            :disabled="formLocked"
-            @click="setMaterialAction('switch_domain')"
-          >
-            <span class="text-xs font-semibold" :class="materialAction === 'switch_domain' ? 'text-rose-800' : 'text-slate-700'">切换域</span>
-            <span class="mt-1 text-[0.68rem] leading-4" :class="materialAction === 'switch_domain' ? 'text-rose-600/90' : 'text-slate-400'">
-              用 {{ domainCategoryLabel(domain) }} 替换一个现有域，并删除被替换域的历史
-            </span>
-            <CircleCheck v-if="materialAction === 'switch_domain'" :size="14" class="absolute top-2.5 right-2.5 shrink-0 text-rose-600" />
-          </button>
-        </div>
-
-        <div v-if="isSwitch" class="mt-3 rounded-[var(--radius-ctl)] border border-rose-200/80 bg-rose-50/70 p-3">
-          <p class="text-xs font-semibold text-rose-800">选择被替换的源域</p>
-          <div class="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            <button
-              v-for="source in switchSourceOptions"
-              :key="source"
-              type="button"
-              class="relative flex flex-col items-start rounded-[var(--radius-ctl)] border bg-white px-3 py-2 pr-7 text-left transition-[border-color,background-color,box-shadow]"
-              :class="sourceDomain === source
-                ? 'border-rose-400 shadow-[0_0_0_1px_rgba(244,63,94,0.3)]'
-                : 'border-rose-200/70 hover:border-rose-300 hover:bg-rose-50/40'"
-              :disabled="formLocked"
-              @click="chooseSource(source)"
-            >
-              <span class="text-xs font-semibold text-slate-800">{{ domainCategoryLabel(source) }}</span>
-              <span class="mt-0.5 block text-[0.68rem] text-slate-500">
-                最新轮次 #{{ targetSystem?.latest_runs_by_domain?.[source] || '—' }}
-              </span>
-              <CircleCheck v-if="sourceDomain === source" :size="14" class="absolute top-2.5 right-2.5 shrink-0 text-rose-600" />
-            </button>
-          </div>
-
-          <p class="mt-2.5 text-xs leading-5 text-rose-700">
-            切换成功后，源域的审核历史、提取数据、资产台账和本地邮件记录将被删除；其他材料域、系统名称、负责人和资产修改历史保留。已发送的邮件不能撤回。
+          </Label>
+        </RadioGroup>
+        <p id="upload-domain-hint" class="text-xs leading-5 text-muted-foreground">{{ domainHint }}</p>
+        <Alert v-if="changedTarget && !confirmation" variant="warning" class="gap-2">
+          <AlertTitle>{{ domainCategoryLabel(domain) }} 的审核基准已变化</AlertTitle>
+          <AlertDescription v-if="!basisCurrent">未能核对最新轮次。请关闭弹窗，刷新系统后再试。</AlertDescription>
+          <AlertDescription v-else-if="!basisEligible">最新轮次没有可复审的未通过项，请返回系统查看。</AlertDescription>
+          <template v-else>
+            <AlertDescription class="text-current">
+              当前为{{ changedTarget.runNo ? '第 ' + changedTarget.runNo + ' 轮' : '审核记录 ID ' + changedTarget.base }}<span v-if="Number.isInteger(changedTarget.failed)">，未通过 {{ changedTarget.failed }} 项</span>。请核对材料后重新提交。
+            </AlertDescription>
+            <Label class="leading-5">
+              <Checkbox v-model="basisAccepted" :disabled="formLocked" />
+              {{ effectiveMode === 'recheck' ? '确认只复审新轮次的未通过项' : '确认以新轮次为基准重新完整审核' }}
+            </Label>
+          </template>
+        </Alert>
+        <div v-if="domain" class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+          <p class="min-w-0 flex-1 basis-64 text-xs leading-5">
+            <span class="block font-medium">{{ mode === 'recheck' ? '复审范围以本域未通过项为准' : WORKBOOK_LABELS[domain] }}</span>
+            <span class="text-muted-foreground">模板目录{{ DIRECTORY_EXAMPLES[domain] }}</span>
           </p>
-          <label class="mt-2.5 flex items-start gap-2 text-xs leading-5 font-medium text-rose-800">
-            <input v-model="switchAcknowledged" type="checkbox" class="mt-1 h-3.5 w-3.5 shrink-0 accent-rose-600" :disabled="formLocked">
-            <span>我已知晓切换成功后源域历史将被删除，且不能恢复。</span>
-          </label>
+          <Button type="button" variant="outline" size="sm" :disabled="formLocked" @click="emit('open-templates', domain)">
+            <Download data-icon="inline-start" />下载本域模板
+          </Button>
         </div>
+      </Card>
 
-        <p v-if="!canSwitch" class="mt-2.5 text-xs leading-5 text-slate-500">
-          该系统没有其他已登记的材料域，只能新增，不能切换。
-        </p>
-      </section>
+      <Card v-if="showMaterialAction" as="section" class="gap-3 p-4">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3 id="upload-action-title" class="text-sm font-semibold">操作方式</h3>
+          <span class="text-xs text-muted-foreground">{{ domainCategoryLabel(domain) }} 尚无可审核历史</span>
+        </div>
+        <RadioGroup
+          :model-value="materialAction"
+          :disabled="formLocked"
+          aria-labelledby="upload-action-title"
+          class="gap-2 sm:grid-cols-2"
+          @update:model-value="setMaterialAction"
+        >
+          <Label class="upload-choice">
+            <RadioGroupItem value="add_domain" class="mt-0.5" />
+            <span class="leading-5">
+              新增域材料
+              <span class="mt-1 block text-xs leading-5 text-muted-foreground">
+                保留 {{ registeredDomainValues.length ? registeredDomains : '现有材料域' }}，新增 {{ domainCategoryLabel(domain) }}
+              </span>
+            </span>
+          </Label>
+          <Label v-if="canSwitch" class="upload-choice upload-switch">
+            <RadioGroupItem value="switch_domain" class="mt-0.5" />
+            <span class="leading-5">
+              切换域
+              <span class="mt-1 block text-xs leading-5 text-muted-foreground">
+                用 {{ domainCategoryLabel(domain) }} 替换一个现有域，并删除被替换域的历史
+              </span>
+            </span>
+          </Label>
+        </RadioGroup>
 
-      <!-- 中性提示：待确认会话取消/释放后的下一步引导，紧贴重新选包的位置。 -->
-      <p v-if="notice" class="flex items-start gap-2 rounded-[var(--radius-ctl)] border border-blue-200 bg-blue-50/80 px-3.5 py-2.5 text-sm leading-5 font-medium text-blue-800" role="status">
-        <Info :size="15" class="mt-0.5 shrink-0" />
+        <Alert v-if="isSwitch" variant="destructive" role="group" aria-labelledby="upload-source-title" class="gap-3">
+          <AlertTitle id="upload-source-title">选择被替换的源域</AlertTitle>
+          <RadioGroup
+            :model-value="sourceDomain"
+            :disabled="formLocked"
+            aria-labelledby="upload-source-title"
+            class="gap-2 sm:grid-cols-2"
+            @update:model-value="chooseSource"
+          >
+            <Label v-for="source in switchSourceOptions" :key="source" class="upload-choice upload-switch">
+              <RadioGroupItem :value="source" class="mt-0.5" />
+              <span class="leading-5">
+                {{ domainCategoryLabel(source) }}
+                <span class="mt-1 block text-xs text-muted-foreground">审核记录 ID {{ targetSystem?.latest_runs_by_domain?.[source] || '—' }}</span>
+              </span>
+            </Label>
+          </RadioGroup>
+          <AlertDescription id="upload-switch-warning" class="text-xs leading-5">
+            切换成功后，源域的审核历史、提取数据、资产台账和本地邮件记录将被删除。其他材料域、系统名称、负责人和资产修改历史保留。已发送的邮件不能撤回。
+          </AlertDescription>
+          <Label class="min-h-9 cursor-pointer items-start py-2 leading-5 has-[:disabled]:cursor-not-allowed">
+            <Checkbox v-model="switchAcknowledged" aria-describedby="upload-switch-warning" :disabled="formLocked || checkingName || !sourceDomain" class="mt-0.5" />
+            我已知晓切换成功后源域历史将被删除，且不能恢复。
+          </Label>
+        </Alert>
+        <p v-if="!canSwitch" class="text-xs leading-5 text-muted-foreground">该系统没有其他已登记的材料域，只能新增，不能切换。</p>
+      </Card>
+
+      <Alert v-if="notice" variant="info" role="status">
+        <Info aria-hidden="true" />
         <span class="min-w-0">{{ notice }}</span>
-      </p>
+      </Alert>
 
-      <!-- 材料文件：待确认时由上方决定卡接管，避免看起来还能继续挑选文件。 -->
-      <section v-if="!confirmation" class="rounded-[var(--radius-card)] border border-slate-200/70 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <Card v-if="!confirmation" as="section" class="gap-3 p-4">
         <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 class="label">材料压缩包</h3>
-          <span class="text-xs text-[color:var(--color-muted)]">仅支持 .zip，单包不超过 200 MiB</span>
+          <h3 id="upload-file-title" class="text-sm font-semibold">材料压缩包</h3>
+          <span id="upload-file-limit" class="text-xs text-muted-foreground">仅支持 .zip，单包不超过 200 MiB</span>
         </div>
         <div
-          class="mt-2.5 flex min-h-32 flex-col items-center justify-center rounded-[var(--radius-ctl)] border-2 border-dashed px-4 py-6 text-center transition-[background-color,border-color]"
-          :class="dragActive
-            ? 'border-blue-500 bg-blue-50/60'
-            : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 hover:bg-slate-50'"
-          @dragenter.prevent="dragActive = true"
-          @dragover.prevent="dragActive = true"
+          role="group"
+          aria-labelledby="upload-file-title"
+          aria-describedby="upload-file-limit"
+          class="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed px-4 py-4 text-center"
+          :class="dragActive ? 'border-primary bg-primary/5' : 'border-input bg-muted/50'"
+          @dragenter.prevent="dragActive = !formLocked"
+          @dragover.prevent="dragActive = !formLocked"
           @dragleave.prevent="dragActive = false"
           @drop.prevent="onDrop"
         >
-          <span class="chip h-12 w-12 border border-blue-500/20 bg-blue-500/10 text-blue-600 shadow-xs">
-            <UploadCloud :size="24" />
-          </span>
-          <!-- 长中文名整段换行，窄屏不撑破拖拽区。 -->
-          <p class="mt-3 max-w-full text-sm font-semibold break-all text-slate-800" :title="file?.name">{{ file?.name || '拖入 ZIP，或点击选择文件' }}</p>
-          <p class="mt-1 text-xs text-[color:var(--color-muted)]">{{ file ? formatBytes(file.size) : '内含 Word/Excel/PDF 架构、接口与运维材料' }}</p>
-          <div class="mt-3.5 flex flex-wrap justify-center gap-2">
-            <button type="button" class="btn h-8.5 px-3.5" :disabled="formLocked" @click="input?.click()">
-              {{ file ? '更换文件' : '选择文件' }}
-            </button>
+          <UploadCloud class="size-5 text-primary" aria-hidden="true" />
+          <p class="max-w-full text-sm font-medium break-all" aria-live="polite">{{ file?.name || '拖入 ZIP，或点击选择文件' }}</p>
+          <p class="text-xs text-muted-foreground">{{ file ? formatBytes(file.size) : '内含 Word/Excel/PDF 架构、接口与运维材料' }}</p>
+          <Button type="button" variant="outline" size="sm" :disabled="formLocked" @click="input?.click()">
+            {{ file ? '更换文件' : '选择文件' }}
+          </Button>
+          <input ref="input" type="file" accept=".zip" class="hidden" aria-labelledby="upload-file-title" :disabled="formLocked" @change="onPick">
+        </div>
+      </Card>
+
+      <!-- 暂时归入同名系统时只隐藏草稿。若用户取消归入，仍保留已填写的首批负责人。 -->
+      <div v-if="mode === 'new' && !confirmation?.restored" v-show="!selectedCandidate">
+        <ContactsView ref="contactsRef" title="首批负责人" :items="contacts" :loading="formLocked" @edit="editContacts" />
+      </div>
+
+      <div v-if="localError || transmitting" ref="feedbackRef" class="space-y-2">
+        <Alert v-if="localError" variant="destructive">
+          <TriangleAlert aria-hidden="true" />
+          <AlertDescription>{{ localError }}</AlertDescription>
+        </Alert>
+        <Alert v-if="transmitting" variant="info" role="status" class="gap-2">
+          <div class="flex items-center justify-between gap-3 font-medium">
+            <span class="min-w-0 break-all">{{ uploadFileName }}</span>
+            <span v-if="uploadFileSize > 0" class="shrink-0 tabular-nums">{{ progress }}%</span>
           </div>
-          <input ref="input" type="file" accept=".zip" class="hidden" @change="onPick">
-        </div>
-      </section>
-
-      <p v-if="!confirmation && mode === 'new' && !selectedCandidate" class="px-1 text-xs text-[color:var(--color-muted)]">
-        负责人将接收审核结论及整改通知，可从列表选择或存入常用联系人。
-      </p>
-
-      <ContactsView
-        v-if="mode === 'new' && !selectedCandidate && !confirmation?.restored"
-        ref="contactsRef"
-        title="首批负责人"
-        :items="contacts"
-        :loading="formLocked"
-      />
-
-      <p v-if="localError || errorMessage" class="flex items-start gap-2 rounded-[var(--radius-ctl)] border border-rose-200 bg-rose-50/80 px-3.5 py-2.5 text-sm leading-5 font-medium text-rose-700">
-        <TriangleAlert :size="15" class="mt-0.5 shrink-0" />
-        <span>{{ localError || errorMessage }}</span>
-      </p>
-
-      <!-- 上传进度：文件名、阶段说明、已上传/总大小与百分比；100% 只代表文件已发送，仍在等待校验入队。 -->
-      <div v-if="loading && uploadFileName" class="rounded-[var(--radius-card)] border border-blue-200 bg-blue-50/70 px-4 py-3">
-        <div class="flex items-center justify-between gap-3 text-xs font-semibold text-blue-900">
-          <span class="min-w-0 truncate" :title="uploadFileName">{{ uploadFileName }}</span>
-          <span class="num shrink-0">{{ progress }}%</span>
-        </div>
-        <div class="mt-2 h-2 overflow-hidden rounded-full bg-blue-100">
-          <div class="h-full rounded-full bg-blue-600 transition-[width]" :style="{ width: `${progress}%` }" />
-        </div>
-        <p class="mt-1.5 flex items-center justify-between gap-3 text-xs text-blue-800/80">
-          <span class="min-w-0 truncate">{{ uploadStatus || '正在上传材料…' }}</span>
-          <span class="shrink-0 num">{{ formatBytes(uploadedBytes) }} / {{ formatBytes(uploadFileSize) }}</span>
-        </p>
+          <Progress v-if="uploadFileSize > 0" :model-value="progress" aria-label="材料传输进度" class="bg-primary/15" />
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs leading-5">
+            <span>{{ uploadStatus || '正在上传材料…' }}</span>
+            <span v-if="uploadFileSize > 0" class="tabular-nums">{{ formatBytes(uploadedBytes) }} / {{ formatBytes(uploadFileSize) }}</span>
+          </div>
+        </Alert>
       </div>
     </div>
 
@@ -332,37 +284,51 @@
       <!-- 窄屏：次要操作两列并排、主操作整行居下；待确认不可继续时重新上传就是主操作。 -->
       <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:justify-end sm:gap-2.5">
         <div class="grid gap-2 sm:flex sm:items-center sm:gap-2.5" :class="footerStacked ? 'grid-cols-1' : 'grid-cols-1 min-[360px]:grid-cols-2'">
-          <button v-if="recoveryRequired && !loading && !confirmation" type="button" class="btn w-full sm:w-auto" :disabled="preparing" @click="emit('cancel-previous')">取消上次上传</button>
-          <button v-if="loading" type="button" class="btn w-full sm:w-auto" @click="emit('cancel-upload')">取消上传</button>
-          <button type="button" class="btn w-full sm:w-auto" @click="closeModal">{{ loading ? '后台上传' : confirmation ? '稍后处理' : '取消' }}</button>
+          <template v-if="recoveryRequired && !loading && !confirmation">
+            <Button type="button" variant="outline" :disabled="preparing || checkingPrevious" @click="emit('check-previous')">
+              {{ checkingPrevious ? '正在核对…' : '核对上次状态' }}
+            </Button>
+            <Button v-if="previousCancellable" type="button" variant="outline" :disabled="preparing || checkingPrevious" @click="emit('cancel-previous')">
+              取消上次上传
+            </Button>
+          </template>
+          <Button v-if="loading" type="button" variant="outline" class="w-full sm:w-auto" @click="emit('cancel-upload')">取消上传</Button>
+          <Button type="button" variant="outline" class="w-full sm:w-auto" @click="closeModal">{{ loading ? '后台上传' : confirmation ? '稍后处理' : '取消' }}</Button>
           <!-- 待确认：可继续时它是次操作；不可继续时它是唯一出路，换成主操作样式。 -->
-          <button
+          <Button
             v-if="confirmation"
             type="button"
-            class="btn w-full sm:w-auto"
-            :class="confirmation.canContinue ? '' : 'btn-primary'"
+            class="w-full sm:w-auto"
+            :variant="confirmation.canContinue ? 'outline' : 'default'"
             :disabled="confirmationBusy"
             @click="emit('discard-upload')"
           >
-            <LoaderCircle v-if="confirmation.discarding" :size="13" class="animate-spin" />
+            <LoaderCircle data-icon="inline-start" v-if="confirmation.discarding" />
             {{ confirmation.discarding ? '正在取消…' : '修改后重新上传' }}
-          </button>
+          </Button>
         </div>
 
-        <button
+        <Button
           v-if="confirmation && confirmation.canContinue"
           type="button"
-          class="btn btn-primary w-full sm:w-auto"
+          class="w-full sm:w-auto"
           :disabled="confirmationBusy"
           @click="emit('confirm-upload')"
         >
-          <LoaderCircle v-if="confirmation.confirming" :size="13" class="animate-spin" />
+          <LoaderCircle data-icon="inline-start" v-if="confirmation.confirming" />
           {{ confirmation.confirming ? '正在确认…' : '继续预审' }}
-        </button>
-        <button v-else-if="!confirmation" type="button" class="btn btn-primary w-full sm:w-auto" :disabled="!file || loading || preparing || checkingName || !switchReady" @click="submit">
-          <LoaderCircle v-if="preparing || loading" :size="13" class="animate-spin" />
+        </Button>
+        <Button
+          v-else-if="!confirmation"
+          type="button"
+          :variant="isSwitch ? 'destructive' : 'default'"
+          class="h-auto min-h-9 w-full py-2 whitespace-normal sm:w-auto"
+          :disabled="!canSubmit"
+          @click="submit"
+        >
+          <LoaderCircle data-icon="inline-start" v-if="preparing || loading" />
           {{ preparing ? '正在准备上传…' : loading ? '上传中…' : submitLabel }}
-        </button>
+        </Button>
       </div>
     </template>
   </AppModal>
@@ -370,11 +336,25 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Check, CircleCheck, FileArchive, FileText, FileWarning, Info, LoaderCircle, TriangleAlert, UploadCloud } from 'lucide-vue-next'
+import { Building2, Check, FileArchive, FileText, FileWarning, Download, Info, LoaderCircle, TriangleAlert, UploadCloud } from 'lucide-vue-next'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Item, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item'
+import { Label } from '@/components/ui/label'
+import { Progress } from '@/components/ui/progress'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import AppModal from '../ui/AppModal.vue'
 import ContactsView from '../views/ContactsView.vue'
+import { DIRECTORY_EXAMPLES, WORKBOOK_LABELS } from '../../lib/materialChecklist'
 import { DOMAIN_OPTIONS, domainLabel, formatBytes as formatSize, readError, domainCategoryLabel, reviewDomainOf } from '../../lib/format'
 import { fetchSystemNameConflicts } from '../../api'
+import { useBeforeUnloadGuard } from '../../composables/useWorkspaceNavigation'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -382,7 +362,11 @@ const props = defineProps({
   loading: { type: Boolean, default: false },
   preparing: { type: Boolean, default: false },
   recoveryRequired: { type: Boolean, default: false },
+  previousCancellable: { type: Boolean, default: false },
+  checkingPrevious: { type: Boolean, default: false },
   errorMessage: { type: String, default: '' },
+  changedBasis: { type: Object, default: null },
+  invalidContactIds: { type: Array, default: () => [] },
   progress: { type: Number, default: 0 },
   uploadedBytes: { type: Number, default: 0 },
   uploadStatus: { type: String, default: '' },
@@ -400,16 +384,24 @@ const props = defineProps({
   initialSourceDomain: { type: String, default: '' },
 })
 
-const emit = defineEmits(['update:modelValue', 'submit-file', 'cancel-upload', 'cancel-previous', 'confirm-upload', 'discard-upload'])
+const emit = defineEmits(['update:modelValue', 'submit-file', 'open-templates', 'cancel-upload', 'check-previous', 'cancel-previous', 'confirm-upload', 'discard-upload'])
 
 const input = ref(null)
 const confirmationRef = ref(null)
 const confirmationErrorRef = ref(null)
+const feedbackRef = ref(null)
 const file = ref(null)
-const localError = ref('')
+const localError = ref(props.errorMessage)
+const transmitting = computed(() => props.loading && Boolean(props.uploadFileName))
 const dragActive = ref(false)
 const contactsRef = ref(null)
 const contacts = ref([])
+let contactProblem = ''
+function editContacts(rows) {
+  contacts.value = rows
+  if (contactProblem && localError.value === contactProblem) localError.value = ''
+  contactProblem = ''
+}
 const domain = ref('')
 // 目标域不存在时的两种意图：保留现有域新增，或用目标域替换一个现有域。
 const materialAction = ref('')
@@ -419,13 +411,18 @@ const domainOptions = DOMAIN_OPTIONS
 const systemName = ref('')
 const candidates = ref([])
 const selectedCandidate = ref(null)
+const invalidSelection = computed(() => props.mode === 'new' && !selectedCandidate.value
+  && contacts.value.some(row => !row.selectable))
+useBeforeUnloadGuard(() => props.modelValue && !props.confirmation
+  && Boolean(file.value || contacts.value.length || systemName.value !== props.initialSystemName))
 const checkingName = ref(false)
 const nameError = ref('')
 let nameTimer = null
 let nameController = null
 let nameVersion = 0
 const targetSystem = computed(() => props.mode === 'new' ? selectedCandidate.value : props.system)
-const formLocked = computed(() => props.loading || props.preparing || Boolean(props.confirmation))
+const validating = ref(false)
+const formLocked = computed(() => validating.value || props.loading || props.preparing || props.recoveryRequired || Boolean(props.confirmation))
 
 // 待确认会话的确认/取消进行中：按钮防重入，头部徽章同步给出短暂反馈。
 const confirmationBusy = computed(() => Boolean(props.confirmation?.confirming || props.confirmation?.discarding))
@@ -445,6 +442,9 @@ const legacyPathRows = computed(() => (props.confirmation?.legacyOfficeFiles || 
 
 const confirmationHeading = computed(() => {
   if (!props.confirmation) return ''
+  if (props.confirmation.contactConflict) return '需要重新选择负责人'
+  if (props.confirmation.basisConflict) return '需要重新核对审核范围'
+  if (props.confirmation.fileMissing) return '暂存的压缩包已不可用'
   if (!props.confirmation.canContinue) return '需要修改压缩包'
   const count = legacyPathRows.value.length
   return count ? `发现 ${count} 个旧版 Office 文件` : '确认预审范围'
@@ -452,6 +452,9 @@ const confirmationHeading = computed(() => {
 
 const confirmationLead = computed(() => {
   if (!props.confirmation) return ''
+  if (props.confirmation.contactConflict) return '负责人名单已变化，暂存的上传仍使用原名单版本，无法继续预审。'
+  if (props.confirmation.basisConflict) return '暂存的压缩包与当前轮次不匹配，请点“修改后重新上传”，核对目标系统和材料域后再提交。'
+  if (props.confirmation.fileMissing) return '请点“修改后重新上传”释放本次会话，再重新选择压缩包。'
   return props.confirmation.canContinue
     ? '继续预审会跳过下列文件，用其余材料创建审核任务。原压缩包保留归档。'
     : '跳过下列旧版文件后，压缩包内没有可预审的材料。'
@@ -474,7 +477,7 @@ const subtitle = computed(() => {
 // 选中同名系统后，本次实际就是「已有系统的完整审核」。
 const effectiveMode = computed(() => (selectedCandidate.value ? 'full' : props.mode))
 
-// 该系统已登记的材料域（域只增不换），用来对照上面选中的类别。
+// 对照目标系统当前已登记的材料域，区分更新、新增和显式替换。
 const registeredDomains = computed(() => {
   const domains = targetSystem.value?.review_domains
   return Array.isArray(domains) && domains.length ? domains.map(domainCategoryLabel).join('、') : '暂无'
@@ -510,6 +513,17 @@ const showMaterialAction = computed(() => effectiveMode.value === 'full'
 const isSwitch = computed(() => materialAction.value === 'switch_domain')
 const switchReady = computed(() => !isSwitch.value
   || (Boolean(sourceDomain.value) && switchAcknowledged.value))
+const basisAccepted = ref(false)
+const targetBase = computed(() => targetSystem.value?.latest_runs_by_domain?.[domain.value] ?? null)
+const changedTarget = computed(() => props.changedBasis?.id && props.changedBasis.id === targetSystem.value?.id
+  && props.changedBasis.domain === domain.value ? props.changedBasis : null)
+const basisCurrent = computed(() => changedTarget.value?.base && changedTarget.value.base === targetBase.value)
+const basisEligible = computed(() => effectiveMode.value !== 'recheck'
+  || (changedTarget.value?.status === 'failed' && changedTarget.value.failed !== 0))
+watch([changedTarget, targetBase], () => { basisAccepted.value = false }, { flush: 'sync' })
+const basisReady = computed(() => !changedTarget.value || (basisCurrent.value && basisEligible.value && basisAccepted.value))
+const canSubmit = computed(() => file.value && !formLocked.value && !checkingName.value
+  && switchReady.value && basisReady.value && !invalidSelection.value)
 
 // 同名候选行的副标题：域与类型用集合字段展示，多域时补上材料域个数。
 function candidateSubtitle(candidate) {
@@ -528,13 +542,6 @@ function domainAction(value) {
   if (effectiveMode.value === 'recheck') return domainHasRuns(value) ? '可复审' : '无轮次，不可复审'
   if (domainHasRuns(value)) return '更新已有域'
   return registeredDomainValues.value.some((item) => item !== value) ? '可新增或切换' : '新增材料域'
-}
-
-function domainActionClass(value) {
-  if (!domainSelectable(value)) return 'border-slate-200 bg-slate-50 text-slate-400'
-  return domainHasRuns(value)
-    ? 'border-slate-200 bg-slate-50 text-slate-500'
-    : 'border-sky-200/70 bg-sky-50 text-sky-700'
 }
 
 const submitLabel = computed(() => {
@@ -597,7 +604,8 @@ watch(() => props.confirmation, async (value, previous) => {
   const entered = value?.id && value.id !== previous?.id
   if (entered && value.restored) resetForm()
   if (!value && previous) {
-    file.value = null
+    if (!previous.contactConflict || previous.restored) file.value = null
+    switchAcknowledged.value = false
     if (input.value) input.value.value = ''
     syncMaterialAction()
     if (props.mode === 'new' && systemName.value.trim()) checkName()
@@ -616,10 +624,12 @@ watch(() => props.confirmation?.error, async (error, previous) => {
 })
 
 function resetForm() {
+  basisAccepted.value = false
   file.value = null
-  localError.value = ''
+  contactProblem = ''
+  localError.value = props.errorMessage
   dragActive.value = false
-  contacts.value = props.mode === 'new' ? [blankContact()] : []
+  contacts.value = []
   const unchangedName = systemName.value === props.initialSystemName
   systemName.value = props.initialSystemName
   candidates.value = []
@@ -658,6 +668,40 @@ watch([domain, targetSystem, effectiveMode], () => {
   syncMaterialAction()
 })
 
+// 确认只对当前目标系统、目标域、源域及源轮次有效。同名复查返回相同记录时保留确认。
+watch([
+  domain,
+  sourceDomain,
+  () => targetSystem.value?.id,
+  () => targetSystem.value?.latest_runs_by_domain?.[sourceDomain.value],
+], () => { switchAcknowledged.value = false }, { flush: 'sync' })
+
+watch(() => props.invalidContactIds, ids => {
+  if (props.mode !== 'new' || !ids.length) return
+  const invalid = new Set(ids)
+  contacts.value = contacts.value.map(row => invalid.has(row.address_book_contact_id)
+    ? { ...row, selectable: false } : row)
+})
+
+// 服务端或本地的投递错误对应本次选择，修改后清除。未选到有效文件时保留 ZIP 错误。
+watch(() => props.errorMessage, (message) => {
+  localError.value = message
+  if (message && invalidSelection.value) contactProblem = message
+  if (!message || !(isSwitch.value || changedTarget.value)) return
+  if (isSwitch.value) switchAcknowledged.value = false
+  // 从工作台归入同名系统时，候选独立于详情页的系统快照，提交失败后需复查源轮次。
+  if (props.mode === 'new' && selectedCandidate.value) checkName()
+})
+watch(switchAcknowledged, (checked) => {
+  if (checked && file.value) localError.value = ''
+})
+watch([systemName, domain, () => selectedCandidate.value?.id, materialAction, sourceDomain], () => {
+  if (file.value && !formLocked.value) localError.value = ''
+})
+watch([localError, transmitting], () => {
+  feedbackRef.value?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
+
 async function checkName() {
   clearTimeout(nameTimer)
   nameController?.abort()
@@ -690,13 +734,9 @@ onBeforeUnmount(() => {
 // 服务端单包上限（backend/config.py 的 REVIEW_MAX_UPLOAD_BYTES 默认值）。
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 
-function blankContact() {
-  return { name: '', email: '', phone: '', enabled: true }
-}
-
 // 再点一次已选中的同名系统即取消选择，回到「新建」分支，避免选中后无法反悔。
-function toggleCandidate(candidate) {
-  selectedCandidate.value = selectedCandidate.value?.id === candidate.id ? null : candidate
+function selectCandidate(id) {
+  selectedCandidate.value = candidates.value.find((item) => item.id === id) || null
 }
 
 function setMaterialAction(value) {
@@ -783,15 +823,17 @@ function accept(value) {
 
 function onPick(event) {
   accept(event.target.files?.[0])
+  // 由 file 保存本次文件，允许选择同一个已修正的 ZIP 再触发 change。
+  event.target.value = ''
 }
 
 function onDrop(event) {
   dragActive.value = false
-  accept(event.dataTransfer.files?.[0])
+  accept(event.dataTransfer?.files?.[0])
 }
 
 async function submit() {
-  if (!file.value || formLocked.value) return
+  if (!canSubmit.value) return
   localError.value = ''
   if (props.mode === 'new') {
     if (!systemName.value.trim()) {
@@ -799,9 +841,24 @@ async function submit() {
       return
     }
     const selectedId = selectedCandidate.value?.id
-    if (!await checkName()) return
+    const previousBase = targetBase.value
+    const previousAction = materialAction.value
+    validating.value = true
+    try {
+      if (!await checkName() || !props.modelValue) return
+    } finally {
+      validating.value = false
+    }
     if (selectedId && !selectedCandidate.value) {
       localError.value = '已有系统的名称或状态已更新，请重新确认目标系统。'
+      return
+    }
+    if (selectedId && previousAction !== materialAction.value) {
+      localError.value = '目标系统的材料域已变化，请重新确认操作方式。'
+      return
+    }
+    if (selectedId && (previousBase !== targetBase.value || !basisReady.value)) {
+      localError.value = '目标系统的最新轮次已变化，请核对后重新提交。'
       return
     }
     if (candidates.value.length && !selectedCandidate.value) {
@@ -844,13 +901,21 @@ async function submit() {
   }
   let contactPayload = []
   if (props.mode === 'new' && !selectedCandidate.value) {
-    const result = contactsRef.value?.validate()
-    if (result && !result.ok) {
-      localError.value = result.message
-      return
+    const form = contactsRef.value
+    if (!form) return
+    validating.value = true
+    try {
+      const result = await form.validate()
+      if (!props.modelValue || contactsRef.value !== form) return
+      if (!result.ok) {
+        contactProblem = result.message
+        localError.value = contactProblem
+        return
+      }
+      contactPayload = result.contacts
+    } finally {
+      validating.value = false
     }
-    contactPayload = result?.contacts || []
-    contacts.value = contactPayload
   }
   emit('submit-file', {
     file: file.value,
@@ -873,3 +938,30 @@ function formatBytes(value) {
   return Number(value) > 0 ? formatSize(value) : '0 B'
 }
 </script>
+
+<style scoped>
+.upload-choice {
+  min-width: 0;
+  cursor: pointer;
+  align-items: flex-start;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--color-hair-strong);
+  border-radius: var(--radius-ctl);
+  background: var(--color-card);
+  color: var(--color-ink);
+}
+.upload-choice:hover { border-color: var(--color-control); }
+.upload-choice:has([aria-checked="true"]) {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+}
+.upload-switch:has([aria-checked="true"]) {
+  border-color: var(--color-bad);
+  background: var(--color-bad-soft);
+  color: var(--color-bad);
+}
+.upload-choice:has(:disabled) {
+  cursor: not-allowed;
+  color: var(--color-muted);
+}
+</style>

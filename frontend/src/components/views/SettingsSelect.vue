@@ -1,18 +1,23 @@
 <template>
   <div ref="rootEl" class="settings-dropdown" :class="size === 'sm' ? 'is-sm' : 'is-md'">
-    <button
+    <Button
+      variant="outline"
+      :size="size === 'sm' ? 'sm' : 'default'"
       :id="id || undefined"
       ref="triggerEl"
       type="button"
       role="combobox"
       aria-haspopup="listbox"
       :aria-expanded="open"
-      :aria-controls="listboxId"
+      :aria-controls="open ? listboxId : undefined"
+      :aria-activedescendant="open && activeIndex >= 0 ? `${listboxId}-${activeIndex}` : undefined"
+      :aria-label="ariaLabel || undefined"
       :aria-describedby="ariaDescribedby || undefined"
       :aria-invalid="ariaInvalid || undefined"
       :disabled="disabled"
-      class="settings-dropdown__trigger"
+      class="settings-dropdown__trigger w-full justify-between font-normal"
       :class="[
+        size === 'sm' && 'min-w-32',
         open && 'is-open',
         dirty && !error && 'is-dirty',
         error && 'is-error',
@@ -27,45 +32,51 @@
         class="settings-dropdown__chevron"
         :class="open && 'is-rotated'"
       />
-    </button>
+    </Button>
 
     <div
       v-if="open"
       :id="listboxId"
       role="listbox"
+      :aria-label="ariaLabel || selectedLabel"
       class="settings-dropdown__menu"
       :class="openUpward ? 'is-upward' : 'is-downward'"
     >
-      <button
+      <Button
         v-for="(opt, idx) in options"
         :key="`opt-${opt.value}`"
+        :id="`${listboxId}-${idx}`"
         type="button"
         role="option"
+        tabindex="-1"
+        variant="ghost"
+        size="sm"
         :aria-selected="String(opt.value) === String(modelValue)"
         :disabled="Boolean(opt.disabled)"
-        class="settings-dropdown__option"
+        class="settings-dropdown__option w-full justify-between font-normal"
         :class="[
           String(opt.value) === String(modelValue) && 'is-selected',
           idx === activeIndex && 'is-highlighted',
           numeric && 'num',
         ]"
-        @mouseenter="activeIndex = idx"
+        @pointermove="!opt.disabled && (activeIndex = idx)"
         @click="selectOption(opt)"
       >
         <span class="min-w-0 flex-1 truncate text-left">{{ opt.label }}</span>
         <Check
           v-if="String(opt.value) === String(modelValue)"
           :size="14"
-          class="shrink-0 text-[#2563eb]"
+          class="shrink-0 text-[color:var(--color-primary)]"
         />
-      </button>
+      </Button>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { Check, ChevronDown } from 'lucide-vue-next'
+import { Button } from '@/components/ui/button'
 
 const props = defineProps({
   id: { type: String, default: '' },
@@ -76,6 +87,7 @@ const props = defineProps({
   dirty: { type: Boolean, default: false },
   error: { type: Boolean, default: false },
   numeric: { type: Boolean, default: false },
+  ariaLabel: { type: String, default: '' },
   ariaDescribedby: { type: String, default: '' },
   ariaInvalid: { type: Boolean, default: false },
   placeholder: { type: String, default: '请选择' },
@@ -121,6 +133,13 @@ function openMenu() {
   updatePlacement()
   activeIndex.value = findSelectedIndex()
   open.value = true
+  revealHighlight()
+}
+
+function revealHighlight() {
+  nextTick(() => {
+    if (open.value) document.getElementById(`${listboxId}-${activeIndex.value}`)?.scrollIntoView({ block: 'nearest' })
+  })
 }
 
 function closeMenu(restoreFocus = false) {
@@ -153,13 +172,14 @@ function moveHighlight(step) {
     next = (next + step + len) % len
     if (!props.options[next]?.disabled) {
       activeIndex.value = next
+      revealHighlight()
       return
     }
   }
 }
 
 function onTriggerKeydown(event) {
-  if (props.disabled) return
+  if (props.disabled || event.isComposing || event.keyCode === 229) return
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     if (!open.value) openMenu()
@@ -203,6 +223,8 @@ onBeforeUnmount(() => {
   position: relative;
   display: inline-block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .settings-dropdown.is-sm {
@@ -210,87 +232,43 @@ onBeforeUnmount(() => {
 }
 
 .settings-dropdown__trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  border: 1px solid rgba(226, 232, 240, 0.95);
-  border-radius: 8px;
-  background: #ffffff;
-  color: #0f172a;
-  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  border-color: var(--field-border);
 }
 
-.settings-dropdown.is-md .settings-dropdown__trigger {
-  height: 36px;
-  padding: 0 10px 0 11px;
-  font-size: 13.5px;
+.settings-dropdown__trigger.is-dirty {
+  border-color: var(--color-primary-border);
 }
 
-.settings-dropdown.is-sm .settings-dropdown__trigger {
-  height: 32px;
-  min-width: 126px;
-  padding: 0 9px 0 11px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: #334155;
-}
-
-.settings-dropdown__trigger:hover:not(:disabled):not(.is-open) {
-  border-color: #cbd5e1;
-}
-
-.settings-dropdown__trigger:focus-visible,
 .settings-dropdown__trigger.is-open {
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
-  outline: none;
-}
-
-.settings-dropdown__trigger.is-dirty:not(.is-open) {
-  border-color: #93c5fd;
-  background: #fcfdff;
+  border-color: var(--color-primary);
 }
 
 .settings-dropdown__trigger.is-error {
-  border-color: #fda4af;
-  background: #fffafb;
-}
-
-.settings-dropdown__trigger:disabled {
-  background: #f8fafc;
-  border-color: rgba(226, 232, 240, 0.8);
-  color: #94a3b8;
-  cursor: not-allowed;
+  border-color: var(--color-bad-border);
+  background: var(--color-bad-soft);
 }
 
 .settings-dropdown__chevron {
-  flex-shrink: 0;
-  color: #94a3b8;
-  transition: transform 150ms ease, color 150ms ease;
-}
-
-.settings-dropdown__trigger.is-open .settings-dropdown__chevron {
-  color: #2563eb;
+  color: var(--color-faint);
 }
 
 .settings-dropdown__chevron.is-rotated {
   transform: rotate(180deg);
+  color: var(--color-primary);
 }
 
 .settings-dropdown__menu {
   position: absolute;
   left: 0;
   min-width: 100%;
-  max-height: 244px;
+  max-height: min(15rem, 50dvh);
   overflow-y: auto;
   z-index: 60;
   padding: 4px;
-  border-radius: 10px;
-  border: 1px solid rgba(226, 232, 240, 0.95);
-  background: #ffffff;
-  box-shadow: 0 10px 28px -6px rgba(15, 23, 42, 0.12), 0 4px 10px -2px rgba(15, 23, 42, 0.05);
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-hair);
+  background: var(--color-card);
+  box-shadow: var(--shadow-pop);
 }
 
 .settings-dropdown__menu.is-downward {
@@ -301,42 +279,18 @@ onBeforeUnmount(() => {
   bottom: calc(100% + 5px);
 }
 
-.settings-dropdown__option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: #334155;
-  font-size: 13px;
-  line-height: 1.35;
-  white-space: nowrap;
-  transition: background-color 110ms ease, color 110ms ease;
-}
-
-.settings-dropdown.is-sm .settings-dropdown__option {
-  padding: 6px 9px;
-  font-size: 12.5px;
-}
-
-.settings-dropdown__option:hover:not(:disabled),
 .settings-dropdown__option.is-highlighted:not(:disabled) {
-  background: #f8fafc;
-  color: #0f172a;
+  background: var(--color-hover);
 }
 
 .settings-dropdown__option.is-selected {
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: var(--color-primary-soft);
+  color: var(--color-primary-dark);
   font-weight: 600;
 }
 
-.settings-dropdown__option:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
+.settings-dropdown__option.is-highlighted {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
 }
 </style>

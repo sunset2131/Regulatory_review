@@ -1,129 +1,160 @@
 <template>
-  <div ref="rootEl" class="relative h-full w-full">
-    <svg viewBox="0 0 100 100" preserveAspectRatio="none" class="absolute inset-0 h-full w-full overflow-visible" aria-hidden="true">
-      <defs>
-        <linearGradient :id="gradientId" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" :stop-color="color" stop-opacity="0.16" />
-          <stop offset="1" :stop-color="color" stop-opacity="0" />
-        </linearGradient>
-      </defs>
-      <path v-if="areaPath" :d="areaPath" :fill="`url(#${gradientId})`" />
-      <path
-        v-if="linePath"
-        :d="linePath"
-        fill="none"
-        :stroke="color"
-        stroke-width="2"
-        vector-effect="non-scaling-stroke"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        class="spark-line"
-        :class="{ 'spark-play': ready }"
-        :style="{ '--spark-len': dashLength }"
-      />
-    </svg>
-
-    <button
-      v-for="(point, index) in points"
-      :key="index"
-      type="button"
-      class="group absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 bg-white transition-transform duration-150 hover:scale-125 focus:scale-125"
-      :style="{ left: point.x + '%', top: point.y + '%', borderColor: color }"
-      :aria-label="`${point.label}，${point.date ? point.date + '，' : ''}${point.display}`"
-    >
-      <span
-        class="pointer-events-none absolute bottom-full z-20 mb-2.5 hidden w-max max-w-[200px] rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 text-left text-[0.72rem] leading-snug text-slate-800 shadow-[0_10px_25px_-4px_rgba(15,23,42,0.1),0_4px_8px_-2px_rgba(15,23,42,0.05)] backdrop-blur-md group-hover:block group-focus-visible:block"
-        :class="tooltipClass(index)"
-      >
-        <span class="block truncate font-semibold text-slate-900">{{ point.label }}</span>
-        <span v-if="point.date" class="mt-0.5 block text-[0.65rem] text-slate-400">{{ point.date }}</span>
-        <span class="mt-1 flex items-center justify-between gap-3 border-t border-slate-100 pt-1 font-semibold text-blue-600">
-          <span class="text-slate-500 font-normal">平均分</span>
-          <span class="num font-bold">{{ point.display }}</span>
-        </span>
-      </span>
-    </button>
+  <div class="trend-plot num relative min-w-0 text-xs">
+    <div class="axis text-muted-foreground" aria-hidden="true">
+      <span v-for="tick in ticks" :key="tick">{{ tick }}</span>
+    </div>
+    <!-- 滚动起点在右端，图内的轮次仍按从早到晚、从左到右排列。 -->
+    <div ref="viewport" class="viewport" dir="rtl" :style="{ '--step': step + 'rem' }">
+      <div dir="ltr" class="plot" :style="{ minWidth: (points.length - 1) * step + 'rem' }">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" class="size-full overflow-visible" aria-hidden="true">
+          <defs>
+            <linearGradient :id="fillId" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="100">
+              <stop stop-color="currentColor" stop-opacity=".21" />
+              <stop offset="1" stop-color="currentColor" stop-opacity=".025" />
+            </linearGradient>
+          </defs>
+          <path d="M0 0 H100 M0 50 H100 M0 100 H100" fill="none" stroke="var(--color-hair)"
+            stroke-dasharray="3 3" vector-effect="non-scaling-stroke" />
+          <polygon :points="'0,100 ' + line + ' 100,100'" :fill="'url(#' + fillId + ')'" />
+          <polyline :points="line" fill="none" stroke="currentColor" stroke-width="2.5"
+            vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <button
+          v-for="(point, index) in points" :key="index" type="button" class="point"
+          :class="{ active: selected === point, latest: index === points.length - 1 }"
+          :style="{ left: point.x + '%', '--y': point.y + '%' }"
+          :aria-label="point.text" :tabindex="index === cursor ? 0 : -1"
+          @mouseenter="hovered = index" @mouseleave="hovered = null"
+          @focus="select(index)" @click="select(index)" @blur="focused = null"
+          @keydown.left.prevent="move($event, index - 1)" @keydown.right.prevent="move($event, index + 1)"
+          @keydown.home.prevent="move($event, 0)" @keydown.end.prevent="move($event, points.length - 1)"
+        >
+          <span class="marker" aria-hidden="true" />
+          <span class="round" aria-hidden="true">{{ point.round == null ? '—' : '第' + point.round + '轮' }}</span>
+        </button>
+      </div>
+    </div>
+    <span
+      v-if="selected" aria-hidden="true" class="pointer-events-none absolute inset-x-0 mx-auto w-max max-w-full rounded-md bg-foreground px-2 py-1 text-center text-white"
+      :class="selected.y > 50 ? 'top-0' : 'bottom-7'"
+    >{{ selected.text }}</span>
   </div>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
+import { formatScore } from '../../lib/format'
+import { scoreAxis } from '../../lib/scoreTrend'
 
-const props = defineProps({
-  // [{ label, value, display, date }]
-  points: { type: Array, default: () => [] },
-  color: { type: String, default: 'var(--color-primary)' },
-  min: { type: Number, default: null },
-  max: { type: Number, default: null },
-})
-
-const gradientId = `spark-${Math.random().toString(36).slice(2, 9)}`
-const rootEl = ref(null)
-const boxWidth = ref(0)
-const ready = ref(false)
-
-// 线长按容器实际像素宽度估算，保证 dasharray 足够覆盖整条折线，避免中途断线。
-const dashLength = computed(() => `${Math.max(240, Math.ceil(boxWidth.value * 2))}`)
-
-let observer = null
-
-function measure() {
-  const el = rootEl.value
-  if (!el) return
-  boxWidth.value = el.clientWidth || 0
-}
-
-onMounted(() => {
-  measure()
-  if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(measure)
-    if (rootEl.value) observer.observe(rootEl.value)
-  } else {
-    window.addEventListener('resize', measure)
-  }
-  // 下一帧再播放绘制动画，确保路径已按最终尺寸渲染。
-  requestAnimationFrame(() => { ready.value = true })
-})
-
-onBeforeUnmount(() => {
-  observer?.disconnect()
-  window.removeEventListener('resize', measure)
-})
-
+const props = defineProps({ points: { type: Array, required: true } })
+const fillId = useId()
+const viewport = ref(null)
+const hovered = ref(null)
+const focused = ref(null)
+const cursor = ref(0)
+const ticks = computed(() => scoreAxis(props.points))
+const step = computed(() => Math.max(2.75, 2 + String(props.points.at(-1).round ?? '').length * .5))
 const points = computed(() => {
-  const rows = props.points.filter((p) => Number.isFinite(Number(p.value)))
-  if (!rows.length) return []
-  const values = rows.map((p) => Number(p.value))
-  const lo = props.min ?? Math.min(...values)
-  const hi = props.max ?? Math.max(...values)
-  const span = hi - lo || 1
-  const count = rows.length
-  return rows.map((row, index) => ({
-    label: row.label || '',
-    date: row.date || '',
-    display: row.display ?? String(row.value),
-    x: count > 1 ? (index / (count - 1)) * 100 : 50,
-    y: 8 + (1 - (Number(row.value) - lo) / span) * 84,
+  const [top, , bottom] = ticks.value
+  return props.points.map((row, index) => ({
+    round: row.round,
+    text: [row.label, row.date !== '—' && row.date, row.display].filter(Boolean).join('，'),
+    x: index * 100 / (props.points.length - 1),
+    y: (top - Number(formatScore(row.value))) * 100 / (top - bottom),
   }))
 })
+const selected = computed(() => points.value[hovered.value ?? focused.value])
+const line = computed(() => points.value.map(point => point.x + ',' + point.y).join(' '))
 
-function buildPath(list, close) {
-  if (!list.length) return ''
-  const head = `M ${list[0].x.toFixed(2)} ${list[0].y.toFixed(2)}`
-  const rest = list.slice(1).map((p) => `L ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' ')
-  if (!close) return `${head} ${rest}`
-  const first = list[0]
-  const last = list[list.length - 1]
-  return `${head} ${rest} L ${last.x.toFixed(2)} 100 L ${first.x.toFixed(2)} 100 Z`
+watch(() => props.points, rows => {
+  if (viewport.value) viewport.value.scrollLeft = 0
+  cursor.value = rows.length - 1
+  hovered.value = focused.value = null
+}, { immediate: true })
+
+// 仅悬停时键盘焦点还在图表外。
+watch(selected, (point, _, onCleanup) => {
+  if (!point) return
+  function dismiss(event) {
+    if (event.key === 'Escape') hovered.value = focused.value = null
+  }
+  document.addEventListener('keydown', dismiss)
+  onCleanup(() => document.removeEventListener('keydown', dismiss))
+})
+
+function select(index) {
+  hovered.value = null
+  cursor.value = focused.value = index
 }
 
-const linePath = computed(() => (points.value.length >= 2 ? buildPath(points.value, false) : ''))
-const areaPath = computed(() => (points.value.length >= 2 ? buildPath(points.value, true) : ''))
-
-// 首尾点的提示框向内对齐，避免超出卡片被裁切。
-function tooltipClass(index) {
-  if (index === 0) return 'left-0'
-  if (index === points.value.length - 1) return 'right-0'
-  return 'left-1/2 -translate-x-1/2'
+function move(event, index) {
+  hovered.value = null
+  event.currentTarget.parentElement.querySelectorAll('button')[index]?.focus()
 }
 </script>
+
+<style scoped>
+.trend-plot {
+  --height: 5rem;
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr);
+  color: var(--trend-color);
+}
+.axis {
+  display: flex;
+  height: calc(var(--height) + 1rem);
+  flex-direction: column;
+  justify-content: space-between;
+  line-height: 1rem;
+  text-align: right;
+}
+.viewport { overflow-x: auto; scrollbar-width: thin; overscroll-behavior-inline: contain; }
+.plot {
+  position: relative;
+  height: var(--height);
+  margin: .5rem calc(var(--step) / 2) 1.875rem;
+}
+.point {
+  position: absolute;
+  top: 0;
+  width: var(--step);
+  height: 100%;
+  transform: translateX(-50%);
+  border-radius: var(--radius-ctl);
+  cursor: pointer;
+}
+.point:focus-visible { outline-offset: -2px; }
+.point.active::before {
+  content: '';
+  position: absolute;
+  inset: 0 50% 0 auto;
+  border-right: 1px dashed currentColor;
+  opacity: .5;
+}
+.marker {
+  position: absolute;
+  top: var(--y);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: .5625rem;
+  height: .5625rem;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  background: var(--color-card);
+}
+.latest .marker, .active .marker {
+  width: .75rem;
+  height: .75rem;
+  background: currentColor;
+  border-color: var(--color-card);
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 15%, transparent);
+}
+.round {
+  position: absolute;
+  top: calc(100% + .75rem);
+  inset-inline: 0;
+  white-space: nowrap;
+  color: var(--color-faint);
+}
+.latest .round, .active .round { color: inherit; font-weight: 600; }
+</style>

@@ -7,14 +7,14 @@ from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
 from datetime import UTC, datetime
 
-from sqlalchemy import String, case, cast, func, literal, or_, select, union_all
+from sqlalchemy import String, cast, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session, load_only
 
 from db.models import ReviewItem, ReviewMilestoneSummary, ReviewRun, ReviewTask, System
 from services.domain_catalog import REVIEW_DOMAINS, category_fields, normalize_review_domain_filter, stored_review_domain, system_domain_fields
 from services.material_privacy import redact_material_text
 from services.milestone_summary_service import build_milestone_facts
-from services.review_domain_state import run_domain_condition
+from services.review_domain_state import canonical_domain_column
 
 logger = logging.getLogger(__name__)
 FEED_WINDOW = 1000
@@ -58,8 +58,10 @@ def _event_queries(system_id=None, category=None, processing_status=None, review
         run_query = run_query.where(ReviewRun.system_id == system_id)
         task_query = task_query.where(ReviewTask.system_id == system_id)
     if category not in (None, "all"):
-        run_query = run_query.where(run_domain_condition(category))
-        task_query = task_query.where(ReviewTask.requested_review_domain == category)
+        run_query = run_query.where(canonical_domain_column(ReviewRun.review_domain, ReviewRun.domain) == category)
+        task_query = task_query.where(
+            canonical_domain_column(ReviewTask.requested_review_domain, ReviewTask.requested_domain) == category
+        )
     if processing_status is not None:
         run_query = run_query.where(func.coalesce(ReviewTask.status, "succeeded") == processing_status)
         task_query = task_query.where(ReviewTask.status == processing_status)
@@ -72,13 +74,9 @@ def _event_queries(system_id=None, category=None, processing_status=None, review
     return run_query, task_query
 
 
-def _canonical_category(value):
-    return case((value == "BM", "B"), (value == "OS", "S-OS"), else_=value)
-
-
 def _candidate_keys(run_query, task_query):
-    run_category = _canonical_category(func.coalesce(ReviewRun.review_domain, ReviewRun.domain))
-    task_category = _canonical_category(func.coalesce(ReviewTask.requested_review_domain, ReviewTask.requested_domain))
+    run_category = canonical_domain_column(ReviewRun.review_domain, ReviewRun.domain)
+    task_category = canonical_domain_column(ReviewTask.requested_review_domain, ReviewTask.requested_domain)
     run_keys = run_query.with_only_columns(
         literal("run").label("kind"), ReviewRun.id.label("resource_id"),
         ReviewRun.created_at.label("event_at"), (literal("run:") + cast(ReviewRun.id, String)).label("event_id"),
@@ -108,7 +106,38 @@ def _read_keys(db, candidates, limit, *, offset=0, anchor=None):
     return db.execute(query.offset(offset).limit(limit)).all()
 
 
-def _materialize(db, queries, run_ids, task_ids, *, facts=False, replacement_task_ids=()):
+def _detail_facts(db, run):
+    """Match the compact report's stored order before splitting checks by outcome."""
+    try:
+        report = json.loads(run.merged_report_json or "{}")
+    except (TypeError, json.JSONDecodeError):
+        report = {}
+    details = build_milestone_facts(run, report)
+    checks = report.get("check_results") if isinstance(report, dict) else None
+    if not isinstance(checks, list) or not checks or not all(isinstance(row, dict) for row in checks):
+        return details
+
+    # get_review_run_detail assigns IDs in ascending order. An incomplete historical
+    # projection cannot be aligned safely, especially when several names coincide.
+    stored = db.execute(
+        select(ReviewItem.id, ReviewItem.system_id, ReviewItem.item_name)
+        .where(ReviewItem.run_id == run.id).order_by(ReviewItem.id)
+    ).all()
+    if len(stored) != len(checks) or any(
+        row.system_id != run.system_id or row.item_name != str(check.get("item_name") or "未命名检查项")
+        for row, check in zip(stored, checks)
+    ):
+        return details
+
+    passed, failed = iter(details["passed_items"]), iter(details["failed_items"])
+    for row, check in zip(stored, checks):
+        group = passed if check.get("pass") is True or check.get("passed") is True else failed
+        # Warnings refer to the same objects as their entries in passed_items.
+        next(group)["review_item_id"] = row.id
+    return details
+
+
+def _materialize(db, queries, run_ids, task_ids, *, facts=False, replacement_task_ids=(), detail_ids=False):
     run_query, task_query = queries
     events = []
     if run_ids or replacement_task_ids:
@@ -129,7 +158,7 @@ def _materialize(db, queries, run_ids, task_ids, *, facts=False, replacement_tas
             }
             if facts:
                 try:
-                    details = build_milestone_facts(run)
+                    details = _detail_facts(db, run) if detail_ids else build_milestone_facts(run)
                     event.update({field: details[field] for field in ("passed_items", "failed_items", "warning_items")})
                 except Exception:
                     logger.exception("历史里程碑事实解析失败，返回空检查项: run_id=%s", run.id)
@@ -341,7 +370,8 @@ def list_milestone_feed(
 
 def get_milestone_event(db: Session, event_id: str, *, system_id=None):
     run_ids, task_ids = _split_event_ids([event_id])
-    events = _materialize(db, _event_queries(system_id, facts=True), run_ids, task_ids, facts=True, replacement_task_ids=task_ids)
+    events = _materialize(db, _event_queries(system_id, facts=True), run_ids, task_ids,
+                          facts=True, replacement_task_ids=task_ids, detail_ids=True)
     return events[0] if events else None
 
 

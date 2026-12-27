@@ -2,7 +2,7 @@
 
 ## 2026-10-26 仅接口表概述
 
-B/M/S 无资产表但有有效接口记录时，原 `workbooks.assets.summary` 和 `/extractions/assets-summary` 也返回异步生成的接口概述，结尾由后端追加资产信息不足说明。`assets.status` 仍保持 `missing/failed/ambiguous`，不可因概述就绪而显示资产表已提交；不要按 `assets.status` 隐藏概述。原轮询、重试及 `review_domain=all` 聚合方式不变，段落按 `\n\n` 渲染。历史缺失概述由现有后台消费者分批补生成，不覆盖已生成内容，详见 [提取数据指南](workbook-extraction-integration.md#仅有接口表时的系统概述2026-10-26)。
+B/M/S 无资产表但有有效接口记录时，原 `workbooks.assets.summary` 和 `/extractions/assets-summary` 也返回异步生成的接口概述，结尾由后端追加资产信息不足说明。`assets.status` 仍保持 `missing/failed/ambiguous`，不可因概述就绪而显示资产表已提交；不要按 `assets.status` 隐藏概述。原轮询、重试及 `review_domain=all` 聚合方式不变，段落按 `\n\n` 渲染。历史缺失概述由现有后台消费者分批补生成，不覆盖已生成内容，详见 [提取数据指南](workbook-extraction-integration.md#系统概述)。
 
 ## 2026-10-25 正式台账修改历史（后端契约与前端接入）
 
@@ -176,7 +176,7 @@ const systems = await apiJson<{ items: System[] }>("/systems");
 
 前端先 POST 创建上传会话，再 PUT 上传原始 ZIP 二进制。服务器通常返回 `202` 和已入队的审核任务。如果校验发现旧版 Office 文件，服务器返回 `200` 和待确认会话，等待用户选择继续或重新上传。PUT 请求体是原始 ZIP，服务端按约 1 MiB 分块写盘。响应丢失时先 GET 上传会话。有 `review_task_id` 时恢复任务轮询，处于 `awaiting_confirmation` 时恢复文件清单。
 
-`new_full` 提交名称、域、负责人；`existing_full` 提交系统 ID 与域，新增域不传基准，更新已有域必须传该域最新 `base_run_id`。`recheck` 传系统 ID、该域最新基准与域，只复审该域。全部域历史保留，不再切换或删除原域。任务 `material_domain_action` 表示 new_system/add_domain/update_domain，域切换的 changed 字段不用于新界面。任务、轮次新增 `domain_run_no`，全局 `run_no` 继续递增。
+`new_full` 提交名称、域、负责人；`existing_full` 提交系统 ID 与域，新增域不传基准，更新已有域必须传该域最新 `base_run_id`。`recheck` 传系统 ID、该域最新基准与域，只复审该域。`add_domain` 与 `update_domain` 保留全部域历史。仅显式 `switch_domain` 替换源域，详见[影响预览与确认](review-domain-replacement-integration.md)。域内序号用 `domain_run_no`，系统全局 `run_no` 继续递增。
 
 ### 上传前名称与同名选择
 
@@ -205,6 +205,12 @@ type UploadSession = {
   received_bytes: number;
   progress: number;
   review_task_id: number | null;
+  task_type: "new_full" | "existing_full" | "recheck";
+  system_id: number | null;
+  base_run_id: number | null;
+  material_domain_action: "add_domain" | "update_domain" | "switch_domain" | null;
+  source_review_domain: "B" | "M" | "S" | "S-OS" | null;
+  source_base_run_id: number | null;
   legacy_office_files?: string[];
   can_continue?: boolean;
   requested_system_name: string | null;
@@ -497,12 +503,14 @@ const metadata = await apiJson<ExtractionResponse>(
   `/systems/${systemId}/extractions/metadata?run_id=${runId}`,
 );
 const page = await apiJson<{ headers: (string | null)[]; rows: Sheet['rows']; total: number; row_count: number }>(
-  `/systems/${systemId}/extractions/rows?run_id=${runId}&workbook_type=assets&sheet_name=${encodeURIComponent(sheetName)}&offset=0&limit=100&q=${encodeURIComponent(query)}`,
+  `/systems/${systemId}/extractions/rows?run_id=${runId}&workbook_type=assets&sheet_name=${encodeURIComponent(sheetName)}&offset=0&limit=100&exclude_samples=true&exclude_sequence_from_search=true&q=${encodeURIComponent(query)}`,
 );
 const summary = await apiJson(`/systems/${systemId}/extractions/assets-summary?run_id=${runId}`);
 ```
 
-`metadata` 仅返回工作表名称、表头和行数；`rows` 的 `limit` 最大为 200，服务端搜索全部单元格后分页；`assets-summary` 只返回资产概述状态和文本。原 `/extractions` 全量接口保留给外部调用方，但页面首屏应使用上述轻量接口。
+`metadata` 返回工作表名称、表头和行数等元数据。`rows` 的 `limit` 最大为 200，服务端先搜索再分页。默认搜索所有单元格。台账传入 `exclude_sequence_from_search=true`，跳过原表“序号”列，保留业务编号等字段。页面自行生成从 `offset + 1` 开始的连续序号。详见[台账分页与搜索](workbook-extraction-integration.md#提取台账的分页搜索与来源字段)。
+
+`assets-summary` 只返回资产概述状态和文本。保留原 `/extractions` 全量接口。页面首屏使用上述轻量接口。
 
 按域渲染：
 
@@ -570,6 +578,10 @@ await download(`/systems/${systemId}/monitor-commands.xlsx?run_id=${runId}`);
 查看 `has_details` 为 `true` 的事件时，调用 `GET /api/milestones/events/{event_id}` 获取一个完整事件。系统视图可以加 `system_id` 约束归属。更新已显示的事件时，对原列表地址传 `view=feed` 和最多 30 个 `event_id`，沿用原筛选并省去游标。响应里的 `removed_event_ids` 只包含本次显式查询却已删除、移出筛选或换了 ID 的记录。任务生成轮次后，用 `task_id` 把原任务事件换成返回的轮次事件。
 
 只读取审核报告时可用 `GET /api/review-runs/{run_id}?view=compact`。它返回 `run` 与 `report`，报告中的检查项仍带 `review_item_id`。省略 `view` 仍返回原响应中的 `items`。
+
+系统快览和全域汇总需要核对 `review-items.run_ids` 与 `review-summary.domains[].id`。两者为同一轮次集合时才能显示这批数据。在翻页、筛选、加载更多时也要核对，即使当前页没有记录。如果轮次更新，提示重新加载，避免拼接新旧审核结果。原件沿用的证据来源轮次可以不同。
+
+当 `run.review_type === "force_pass"` 时，完整和紧凑视图均可读取 `report.manual_confirmation?.username` 和 `report.manual_confirmation?.reason`，确认时间使用 `run.created_at`。缺少确认记录或说明时，对应位置显示“未记录”。检查项分数、失败数和原审核理由保持不变。
 
 ```ts
 type MilestoneQuery = {
@@ -663,13 +675,13 @@ const preview = await apiBlob(
 
 预览成功返回 `200 application/pdf`。`X-Evidence-Preview-Status` 为 `ready` 时可以定位高亮，`evidence_not_found` 和 `scanned_pdf_unsupported` 时仍可阅读 PDF。客户端遇到空文件或非 PDF 内容类型时显示错误并保留报告摘录。
 
-打开「源文件」先加载「审核证据」，自动执行第一条可用的「原生格式展示」。仅当证据列表成功返回且没有可预览项，才自动读取同级 `/materials` 并选择第一份可预览文件。手动切换优先。自动转换失败时保留重试入口，不继续尝试下一份文件，也不自动请求正文。
+打开「源文件」先加载「审核证据」，自动执行第一条可用的「原件」。仅当证据列表成功返回且没有可预览项，才自动读取同级 `/materials` 并选择第一份可预览文件。手动切换优先。自动转换失败时保留重试入口，不继续尝试下一份文件，也不自动请求正文。
 
 「全部材料」使用清单返回的 `mat_` 标识调用 `/materials/{material_id}/preview.pdf`、`/markdown`、`/comparison`。行内 `can_compare` 决定是否显示对比按钮。材料的 `ready` 预览没有原句高亮，只有匹配坐标非空时才显示定位操作。材料正文和对比响应的 `evidence_id` 为该材料标识。
 
-列表中仅 `markdown_status=available` 显示「md 格式展示」。证据使用检查项所属的 `run_id`、`item_id` 和证据 ID 请求 `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown`。收到后比对请求标识和来源轮次，按文本排版标题、列表与表格，不执行 HTML，不加载外部图片。查找与下载复用当前正文，不再次发请求。旧接口或部署关闭时隐藏入口。切换模式、证据或关闭抽屉时取消旧请求并释放正文。
+列表中仅 `markdown_status=available` 显示「Markdown」。证据使用检查项所属的 `run_id`、`item_id` 和证据 ID 请求 `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown`。收到后比对请求标识和来源轮次，按文本排版标题、列表与表格，不执行 HTML，不加载外部图片。查找与下载复用当前正文，不再次发请求。旧接口或部署关闭时隐藏入口。切换模式、证据或关闭抽屉时取消旧请求并释放正文。
 
-复审证据列表顶层 `can_compare=true` 且行内支持阅读时提供「对比材料」。按原请求三元组调用同路径的 `/comparison`，核对原句来源，区分复审基准和基准材料实际来源。行差异按文本显示，下载复用同一响应。切回正文、预览或关闭抽屉时取消对比，忽略晚到响应。
+复审证据列表顶层 `can_compare=true` 且行内支持阅读时提供「对比」。按原请求三元组调用同路径的 `/comparison`，核对原句来源，区分复审基准和基准材料实际来源。行差异按文本显示，下载复用同一响应。切回正文、预览或关闭抽屉时取消对比，忽略晚到响应。
 
 预览接口的错误正文也是 Blob：`fetchEvidencePreview` 会先把 JSON `detail` 解码出来，再交给统一错误入口，页面才能读到稳定错误码；不要把 Blob 正文当二进制丢弃或假定错误是纯文本。错误码为 `processing_timeout`（文件处理超时）、`service_unavailable`/`service_configuration_error`（文档服务暂不可用/配置异常）、`service_response_invalid`/`preview_worker_failed`（服务响应异常/预览进程失败）、`source_ambiguous`/`source_missing`/`archive_missing`/`unsupported_format`/`conversion_failed` 等，可附 32 位 `detail.request_id`。排查日志时注意平台与文档服务的请求标识是两个不同的值：平台看 `x-request-id`，文档服务看 `detail.request_id`，二者同时存在时应分别展示。
 
@@ -725,11 +737,20 @@ await apiJson(`/systems/${systemId}/alias`, {
   body: JSON.stringify({ alias: "新的展示名称" }),
 });
 
-// 人工确认所选材料域通过；无请求体，不支持 all
-await apiJson(`/systems/${systemId}/force-pass?review_domain=${chosenDomain}`, { method: "POST" });
+// 取打开确认框时记录的系统、材料域和轮次主键
+const { systemId: targetId, domain, baseRunId } = forcePassTarget;
+const params = new URLSearchParams({ review_domain: domain, base_run_id: String(baseRunId) });
+const reason = confirmationReason.trim();
+if (!reason || Array.from(reason).length > 500) throw new Error("请填写 1 至 500 个字符的确认说明。");
+await apiJson(`/systems/${targetId}/force-pass?${params}`, {
+  method: "POST",
+  body: JSON.stringify({ reason }),
+});
 ```
 
-人工确认通过只为所选域创建新的审核轮次并异步生成进度说明，其他域结论不变。不传域仅兼容最近单轮，新页面应显式指定域。成功后刷新系统列表、审核历史、整体汇总和交维进度，不要只更新当前卡片状态。
+管理员界面要求填写确认说明。说明只通过 JSON 的 `reason` 字段提交，不放入地址、日志或浏览器存储。服务端取当前登录账号并记录确认时间。为兼容旧内部调用，接口也接受无请求体的请求，`reason` 为 `null`。
+
+人工确认的两个查询参数都必填。打开确认框时记录用户正在查看的 `run.id`，且该轮须为所选材料域最新一轮、状态为 `failed`。缺少参数返回 400。基准过期或系统有活动任务、上传时返回 409，应提示用户刷新并重新确认，禁止自动换用新轮次重试。成功后仅所选域追加一轮并异步生成进度说明，其他域结论不变。刷新系统列表、审核历史、整体汇总和交维进度。
 
 ## 11. 前端页面到接口的对应关系
 
@@ -744,6 +765,10 @@ await apiJson(`/systems/${systemId}/force-pass?review_domain=${chosenDomain}`, {
 | 交维进度 | `GET /api/milestones` 或 `GET /api/systems/{id}/milestones` | 摘要失败时 `POST /api/review-runs/{runId}/milestone-summary/retry` | 轮询直到摘要终态 |
 | 负责人 | `GET /api/address-book/contacts`、`GET /api/systems/{id}/contacts` | 新增/编辑负责人、替换系统负责人 | 当前负责人列表 |
 | 系统设置 | `GET /api/settings` | 保存分组 `PATCH /api/settings/groups/{group}`；通用文档解析服务测试 `POST /api/settings/groups/document_tools/test`；重载 `.env` `POST /api/settings/reload-env`；历史 `GET /api/settings/history` | 分组版本、字段来源、部署模式与测试结果 |
+
+### 系统设置页 · 连接测试
+
+AI、SMTP 和文档服务测试一并提交当前的三个版本。409 时停止，保留草稿，不自动重发测试或邮件。旧客户端兼容范围见[运行设置](runtime-settings.md#api)。
 
 ### 系统设置页 · 通用文档解析服务
 
@@ -767,13 +792,19 @@ await apiJson(`/systems/${systemId}/force-pass?review_domain=${chosenDomain}`, {
 
 当前页面上传交互：关闭弹窗或点击“后台上传”只收起窗口，上传继续进行，页面上方显示文件名、百分比和状态，可点击“查看上传”重新打开。只有“取消上传”按钮会请求取消会话。后台上传仅指页面仍打开时继续上传；刷新、关闭页面不能续传。
 
-刷新或复制标签页后，先查询保存的会话：已入队则恢复任务跟踪，未完成则保留记录并提示用户确认是否取消，不自动 DELETE。`sessionStorage` 在复制标签页或存在 opener 时可能被复制，因此不能把其中的 ID 当作旧页面已经停止上传的证据。取消失败、查询失败以及关联任务读取失败都保留记录并提供重试入口；只有确认取消、明确失败、会话不存在或成功恢复任务跟踪后清理记录。`failed/UPLOAD_CLIENT_DISCONNECTED` 和 `failed/UPLOAD_SESSION_EXPIRED` 表示接收请求已经结束，临时文件已清理，可直接创建新会话重传，无需先 DELETE；后端仍允许显式取消该失败会话。弹窗提供“取消上次上传”入口，重新提交会等待正在执行的恢复查询，避免初次查询与重新提交互相抢占。
+刷新、重新获焦或复制标签页后，先核实登录身份，再按当前账号读取 `sessionStorage` 的 `handover.pendingUpload.v2.<编码后用户名>`。只持久化上传会话 ID，文件名、材料域和任务信息均从服务端获取。旧版 v1 键缺少身份信息，直接丢弃本地键，不自动取消服务端会话。升级前应先处理完未完成的上传，避免需要等待旧会话过期后重新选包。
 
-等待 429 重试时可立即取消等待；创建 POST 已发出时继续等待返回 ID 后取消。前端不写死文件大小上限，创建会话阶段即由后端检查 `file_size`，413 时尚未传输 ZIP 内容。会话查询、取消和任务查询请求设为 15 秒超时；普通 API 请求默认 30 秒，报告/清单下载和证据预览默认 300 秒，ZIP 内容上传最长 30 分钟，并由服务端连续无数据 120 秒的闲置超时兜底。上传代理会先向后端预留接收名额，收到 `429 UPLOAD_BUSY` 时不要开始发送 ZIP 内容。
+- 会话状态不明时保留 ID，暂停新提交，提供“核对上次状态”。仍在上传时让用户决定是否取消，不代替其他标签页自动取消。
+- 发现 `review_task_id` 后确认已经入队，清除上传 ID 并转入任务跟踪。此时即使任务详情返回 404，也应到任务列表或系统历史核对，不能提示重复上传。
+- 收到 `awaiting_confirmation` 恢复旧版 Office 清单。切换材料域还要按原始源轮次重新核对预计清理范围，缺少基准、基准过期或负责人版本过期时提示修改后重新上传。预览发生变化时先刷新展示，必须重新确认。
+- 确认取消、会话 404 或服务端明确失败后才释放未入队记录。断线无法续传，先查服务器状态，核实没有入队后再选包。
+- 任务列表在进入页面、恢复可见和重新获焦时合并读取。收到终态后刷新相关系统及轮次。单任务明确 404 时停止该任务重试，网络异常时使用有上限的退避并保留手动刷新。
+
+等待 429 重试时可立即取消等待；创建 POST 已发出时继续等待返回 ID 后取消。页面按当前默认值预检 200 MiB，创建会话阶段由后端按实际配置检查 `file_size`，413 时尚未传输 ZIP 内容。会话查询、取消和任务查询请求设为 15 秒超时；普通 API 请求默认 30 秒，报告/清单下载和证据预览默认 300 秒，ZIP 内容上传最长 30 分钟，并由服务端连续无数据 120 秒的闲置超时兜底。上传代理会先向后端预留接收名额，收到 `429 UPLOAD_BUSY` 时不要开始发送 ZIP 内容。
 
 - 页面只使用 `/api` 相对路径，检查开发服务器代理和生产静态服务代理是否正常。
 - 新上传使用 JSON POST 创建会话，再 PUT 原始 ZIP（`Content-Type: application/zip`）；`FormData` 只用于 legacy multipart 兼容接口。
-- 复审 JSON 提供该系统最新 `base_run_id`；基准过期刷新后重建会话，legacy multipart 才由服务端取得基准。
+- 复审 JSON 提供所选域最新 `base_run_id`。基准过期须重新核对新轮次和未通过范围，不得自动换用新基准重传。
 - 浏览器进度 100% 表示已发送。收到 `200 awaiting_confirmation` 后等待用户选择。收到 `202` 后继续读取任务状态及审核结果。
 - DELETE 确认 `cancelled` 后再 abort；创建 POST 未完成时等待会话 ID 后 DELETE；取消 `409` 时 GET 上传会话和关联任务，已入队不能显示取消成功。
 - 检查默认 2 个内容流、200 MiB ZIP、20 个排队任务，以及 ZIP 元数据的 5000 条目/100 MiB 单条目/500 MiB 总量限制和加密拒绝；入队前不做全量 CRC 校验。
@@ -786,6 +817,6 @@ await apiJson(`/systems/${systemId}/force-pass?review_domain=${chosenDomain}`, {
 - 生产联调完成后检查后端根路径 `/` 健康状态、上传、任务轮询、报告下载和历史轮次读取；不要把前端首页或 `/api/` 当作后端健康接口。
 # 2026-10-26：重新完整审核支持显式切换域
 
-后端已新增 `material_domain_action`、`source_review_domain`、`source_base_run_id`；前端本次未改。已有域更新、新增域材料与切换域不能混用，切换成功删除源域历史；必须上传目标域完整材料。JSON 上传会话和 multipart 完整审核均支持。
+前端提交 `material_domain_action`，切换时额外提交 `source_review_domain`、`source_base_run_id`。已有域更新、新增域材料与切换域不能混用，切换成功删除源域历史；必须上传目标域完整材料。JSON 上传会话和 multipart 完整审核均支持。
 
 完整接入步骤、请求/返回示例、错误码、刷新范围及完整审核项数说明见 [域材料操作接口](review-domain-replacement-integration.md)。切换以 `task.status=succeeded && domain_switch_applied=true` 判断，不能要求审核结论通过，也不能把全局最新轮次当成所选源/目标域基准。

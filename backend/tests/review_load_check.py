@@ -1,6 +1,5 @@
 """Isolated upload/query/parser load check without external AI or notifications."""
 import asyncio
-import io
 import json
 import os
 import statistics
@@ -13,7 +12,9 @@ from unittest.mock import patch
 
 import httpx
 from docx import Document
+from docx.shared import Inches
 from openpyxl import Workbook
+from PIL import Image
 from reportlab.pdfgen import canvas
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
@@ -27,6 +28,7 @@ from db.models import Base, ReviewRun, System
 from pipeline.doc_parser import parse_material_directory
 from pipeline.archive_handler import extract_and_filter, material_workspace
 from services.authentication import Session
+from services.document_service_client import UPLOAD_LIMIT
 
 
 class IdleManager:
@@ -42,17 +44,14 @@ def build_materials(directory):
     document.add_heading("系统运维说明", 1)
     for number in range(500):
         document.add_paragraph(f"主机 server-{number}，IP 192.168.1.2，监控端口 8080，故障恢复操作记录。")
-    source = io.BytesIO()
-    document.save(source)
-    with zipfile.ZipFile(source) as original, zipfile.ZipFile(directory / "large.docx", "w", zipfile.ZIP_STORED) as output:
-        for entry in original.infolist():
-            content = original.read(entry)
-            if entry.filename == "[Content_Types].xml":
-                content = content.replace(b"</Types>", b'<Default Extension="png" ContentType="image/png"/></Types>')
-            if entry.filename == "word/_rels/document.xml.rels":
-                content = content.replace(b"</Relationships>", b'<Relationship Id="rIdLoadImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/load.png"/></Relationships>')
-            output.writestr(entry.filename, content)
-        output.writestr("word/media/load.png", os.urandom(40 * 1024 * 1024))
+    # Include a valid ~20 MiB PNG in Word and as a separate attachment. The ZIP stays
+    # above 40 MiB while every individual document fits the parser's upload limit.
+    width, height = 2560, 2736
+    picture = directory / "attachment.png"
+    with Image.frombytes("RGB", (width, height), os.urandom(width * height * 3)) as image:
+        image.save(picture)
+    document.add_picture(str(picture), width=Inches(4))
+    document.save(directory / "large.docx")
     workbook = Workbook()
     for number in range(3):
         sheet = workbook.active if number == 0 else workbook.create_sheet()
@@ -69,7 +68,12 @@ def build_materials(directory):
     archive = directory / "materials.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
         for filename in ("large.docx", "assets.xlsx", "operations.pdf"):
+            if (directory / filename).stat().st_size > UPLOAD_LIMIT:
+                raise AssertionError(f"{filename} exceeds the document service upload limit")
             output.write(directory / filename, "1.统一服务台/" + filename)
+        output.write(picture, "1.统一服务台/attachment.png")
+    if archive.stat().st_size < 40 * 1024 * 1024:
+        raise AssertionError("The load check requires a ZIP of at least 40 MiB")
     return archive
 
 
@@ -143,7 +147,11 @@ async def exercise(directory, factory, archive):
 
     clients = [asyncio.create_task(query_client(position)) for position in range(10)]
     started = time.perf_counter()
-    with patch("auth_router.auth.read_session", return_value=Session("fixture", False)), patch.object(main, "SessionLocal", factory), patch.object(review_task_router, "SessionLocal", factory), patch.object(review_task_router, "UPLOAD_DIR", directory / "uploads"), patch.object(upload_service, "UPLOAD_DIR", directory / "uploads"), patch.dict(os.environ, {"REVIEW_TASK_ID": "isolated-load-check", "REVIEW_WORKSPACE_PARENT": str(directory)}):
+    with (patch("auth_router.auth.read_session", return_value=Session("fixture", False, username="reviewer")),
+          patch.object(main, "SessionLocal", factory), patch.object(review_task_router, "SessionLocal", factory),
+          patch.object(review_task_router, "UPLOAD_DIR", directory / "uploads"),
+          patch.object(upload_service, "UPLOAD_DIR", directory / "uploads"),
+          patch.dict(os.environ, {"REVIEW_TASK_ID": "isolated-load-check", "REVIEW_WORKSPACE_PARENT": str(directory)})):
         try:
             docs_and_blocks, _, _, export_status, _ = await asyncio.gather(
                 asyncio.to_thread(parse_archive), upload(1), upload(2), export(allow_overload=True), asyncio.to_thread(simulated_model_wait),
