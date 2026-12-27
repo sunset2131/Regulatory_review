@@ -1,9 +1,5 @@
 <template>
   <div ref="register" class="register flex min-w-0 flex-auto flex-col gap-4">
-    <div>
-      <h1 class="page-title">系统登记簿</h1>
-      <p class="mt-1 text-sm text-muted-foreground">按业务域、类型和审核结论查找系统。</p>
-    </div>
     <TableFrame
       ref="tableFrame"
       label="系统登记簿"

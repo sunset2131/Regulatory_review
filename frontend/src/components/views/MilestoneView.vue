@@ -1,5 +1,5 @@
 <template>
-  <section ref="panel" class="progress-detail flex min-w-0 flex-col gap-5 [overflow-wrap:anywhere]" aria-label="系统交维进度">
+  <section ref="panel" class="progress-detail flex min-w-0 flex-col gap-5 [overflow-wrap:anywhere]" aria-label="系统交维历程">
     <div class="flex min-w-0 flex-col gap-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
@@ -8,14 +8,14 @@
           <span v-if="row.runs.length > 1" class="num text-xs text-muted-foreground">原始未通过 {{ row.failed ?? '未知' }}</span>
         </div>
         <div class="progress-tools flex min-w-0 flex-wrap items-center gap-2">
-          <NativeSelect v-model="domain" aria-label="交维进度材料域">
+          <NativeSelect v-model="domain" aria-label="交维历程材料域">
             <NativeSelectOption value="all">全部材料域</NativeSelectOption>
             <NativeSelectOption v-for="option in DOMAIN_OPTIONS" :key="option.value" :value="option.value">
               {{ reviewDomainLabel(option.value) }}
             </NativeSelectOption>
           </NativeSelect>
           <Button variant="outline" :aria-disabled="loading" @click="!loading && refresh()">
-            <RefreshCw aria-hidden="true" data-icon="inline-start" />刷新进度
+            <RefreshCw aria-hidden="true" data-icon="inline-start" />刷新历程
           </Button>
         </div>
       </div>

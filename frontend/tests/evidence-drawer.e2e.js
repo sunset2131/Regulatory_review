@@ -749,8 +749,8 @@ async (page, basePath = '', output) => {
   const previewFrame = () => page.locator('iframe[title="带证据高亮的源文件预览"]')
   const frameSrc = () => previewFrame().getAttribute('src')
   const previewTitle = () => drawer().locator('[data-reader-title]')
-  const locate = (fieldName) => page.getByRole('button', { name: `原生格式展示：${fieldName}` })
-  const readMarkdown = (fieldName) => page.getByRole('button', { name: `md 格式展示：${fieldName}` })
+  const locate = (fieldName) => page.getByRole('button', { name: `预览原文件：${fieldName}` })
+  const readMarkdown = (fieldName) => page.getByRole('button', { name: `渲染 Markdown：${fieldName}` })
   const drawer = () => page.locator('section[aria-modal="true"][aria-label$="源文件"]')
   const drawerText = async () => text(drawer())
   const menuButton = () => drawer().getByRole('button', { name: '材料列表', exact: true })
@@ -782,6 +782,15 @@ async (page, basePath = '', output) => {
   //    uses the item's own run id, and the excerpt/report context stays visible. Displayed rounds
   //    are the system-global run_no values, which differ from both primary keys and domain rounds.
   await locate('源 IP 地址').waitFor()
+  const readingHint = sidebar().getByText('点「渲染 Markdown」可阅读和搜索正文。')
+  await readingHint.waitFor()
+  const modeNames = ['预览原文件', '渲染 Markdown', '对比两轮']
+  for (const name of modeNames) {
+    const control = sidebar().getByRole('button', { name: name + '：源 IP 地址', exact: true })
+    assert(await control.innerText() === name, '材料栏按钮应直接说明阅读方式')
+    assert(await toolbarMode(name).innerText() === name, '顶部与材料栏的操作名称必须一致')
+  }
+  assert((await toolbarMode('渲染 Markdown').getAttribute('title')).includes('方便阅读和搜索'), '说明渲染正文的用途')
   assert(evidencePaths.includes(`/api/review-runs/${RUN_ONE}/items/${ITEM_ONE}/evidence`), 'evidence list must use the item run id')
   await toolbarMode('审核说明').click()
   const firstText = await drawerText()
@@ -832,13 +841,15 @@ async (page, basePath = '', output) => {
   assert((await readingSpinner.getAttribute('aria-hidden')) === 'true', 'the loading spinner must stay decorative')
   assert(((await readingSpinner.getAttribute('class')) || '').includes('motion-safe:animate-spin'), 'the loading spinner must respect reduced motion')
   releaseFirstRead()
-  await readingStatus.getByText('正在排版正文…').waitFor()
+  await readingStatus.getByText('正在渲染 Markdown…').waitFor()
   await page.evaluate(() => {
     window.__releaseLayout()
     delete window.__layoutGate
     delete window.__releaseLayout
   })
   await reader.locator('table').waitFor({ timeout: 6000 })
+  await reader.getByText(/重新排版的正文/).waitFor()
+  assert(await toolbarMode('渲染 Markdown').getAttribute('aria-pressed') === 'true', '阅读模式与当前内容一致')
   assert((await reader.getByRole('status').count()) === 0, 'a successful read must remove the loading status')
   await page.unroute(readerChunkRoute)
   readingScenario = 'ok'
@@ -858,7 +869,7 @@ async (page, basePath = '', output) => {
   const afterDownload = await urls()
   assert(afterDownload.created.every((url) => afterDownload.revoked.includes(url)), 'release markdown download URL and the automatic preview URL')
 
-  const compare = drawer().getByRole('button', { name: '对比材料：源 IP 地址' })
+  const compare = drawer().getByRole('button', { name: '对比两轮：源 IP 地址' })
   await compare.click()
   const comparison = drawer().locator('section[aria-label="复审材料对比"]')
   await comparison.getByText('内容变化待核').waitFor()
@@ -909,7 +920,7 @@ async (page, basePath = '', output) => {
   const bUrl = src.split('#')[0]
   previews['ev-a'].delay = 500
   await locate('源 IP 地址').click()
-  await page.getByText('正在生成原生格式预览…').waitFor()
+  await page.getByText('正在生成原文件预览…').waitFor()
   state = await urls()
   assert(state.revoked.includes(bUrl), 'the previous PDF object URL must be revoked when switching rows')
   await previewFrame().waitFor()
@@ -1026,7 +1037,7 @@ async (page, basePath = '', output) => {
 
   // 10. Non-ready rows keep their own reason and do not start a preview.
   assert((await bodyText()).includes('未开放原文'), 'privacy_redacted row must show its own reason')
-  assert((await page.getByRole('button', { name: '原生格式展示：运维账号' }).count()) === 0, 'non-ready rows must not offer a preview button')
+  assert((await page.getByRole('button', { name: '预览原文件：运维账号' }).count()) === 0, 'non-ready rows must not offer a preview button')
 
   // 11. Close during a slow preview: the request is cancelled, nothing is applied, focus returns
   //     to the trigger, and an already displayed object URL is revoked on close.
@@ -1108,7 +1119,7 @@ async (page, basePath = '', output) => {
   assert(markdownReads === 5, 'manual retry must send exactly one request')
   const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   assert(mobileOverflow <= 1, 'mobile reader must not overflow the viewport')
-  await toolbarMode('原件').click()
+  await toolbarMode('预览原文件').click()
   await reader.waitFor({ state: 'detached' })
   readingScenario = 'mismatch'
   await openSidebar()
@@ -1251,19 +1262,19 @@ async (page, basePath = '', output) => {
   assert(listText.includes('没有可核实的解析记录'), 'unknown parse record must stay unknown')
   assert(listText.includes(materialsOne.materials[0].path) && listText.includes(materialsOne.materials[7].path), 'same file name under two paths must both be listed in full')
   assert(listText.includes('敏感材料') && listText.includes('超出文档限制') && listText.includes('来源缺失'), 'restricted materials must keep their own labels')
-  assert((await materialArticle('mat_sensitive').getByRole('button', { name: /原生格式展示|md 格式展示/ }).count()) === 0, 'sensitive material must not offer new previews or exports')
-  assert((await materialArticle('mat_txt').getByRole('button', { name: `原生格式展示：${materialsOne.materials[1].path}` }).count()) === 0, 'TXT must not offer native preview')
-  assert((await materialArticle('mat_txt').getByRole('button', { name: `md 格式展示：${materialsOne.materials[1].path}` }).count()) === 1, 'TXT must offer md display')
-  assert((await materialArticle('mat_inherited').getByRole('button', { name: /对比材料/ }).count()) === 0, 'inherited material must not compare with itself')
+  assert((await materialArticle('mat_sensitive').getByRole('button', { name: /预览原文件|渲染 Markdown/ }).count()) === 0, 'sensitive material must not offer new previews or exports')
+  assert((await materialArticle('mat_txt').getByRole('button', { name: `预览原文件：${materialsOne.materials[1].path}` }).count()) === 0, 'TXT must not offer native preview')
+  assert((await materialArticle('mat_txt').getByRole('button', { name: `渲染 Markdown：${materialsOne.materials[1].path}` }).count()) === 1, 'TXT must offer md display')
+  assert((await materialArticle('mat_inherited').getByRole('button', { name: /对比两轮/ }).count()) === 0, 'inherited material must not compare with itself')
 
   const evidenceMarkdownReadsBeforeMaterials = markdownReads
-  await materialArticle('mat_txt').getByRole('button', { name: `md 格式展示：${materialsOne.materials[1].path}` }).click()
+  await materialArticle('mat_txt').getByRole('button', { name: `渲染 Markdown：${materialsOne.materials[1].path}` }).click()
   const materialReader = drawer().locator('section[aria-label="材料正文"]')
   await materialReader.getByText(materialsOne.materials[1].path).waitFor({ timeout: 6000 })
   assert(materialMarkdownReads === 1, 'md display must request the materials markdown endpoint exactly once')
   assert(markdownReads === evidenceMarkdownReadsBeforeMaterials, 'materials markdown must not share the evidence markdown request')
 
-  await materialArticle('mat_doc_ready').getByRole('button', { name: `原生格式展示：${materialsOne.materials[0].path}` }).click()
+  await materialArticle('mat_doc_ready').getByRole('button', { name: `预览原文件：${materialsOne.materials[0].path}` }).click()
   await previewFrame().waitFor()
   const materialPreview = previewPaths.at(-1)
   assert(materialPreview.kind === 'materials' && materialPreview.evidenceId === 'mat_doc_ready', 'material native preview must use the materials subpath')
@@ -1271,13 +1282,13 @@ async (page, basePath = '', output) => {
   const materialTitle = await text(previewTitle())
   assert(materialTitle.includes(materialsOne.materials[0].path) && materialTitle.includes('来源轮次 第 3 轮'), `material preview title must show its full path and source round, got "${materialTitle}"`)
 
-  await materialArticle('mat_prev').getByRole('button', { name: `对比材料：${materialsOne.materials[7].path}` }).click()
+  await materialArticle('mat_prev').getByRole('button', { name: `对比两轮：${materialsOne.materials[7].path}` }).click()
   const materialComparison = drawer().locator('section[aria-label="复审材料对比"]')
   await materialComparison.getByText('内容变化待核').waitFor()
   assert((await text(materialComparison)).includes('旧配置') && (await text(materialComparison)).includes('新配置'), 'material comparison must show both sides')
   assert(previewPaths.some((entry) => entry.kind === 'evidence' && entry.evidenceId === 'ev-a'), 'material comparison must not replace the evidence preview request history')
 
-  await materialArticle('mat_broken').getByRole('button', { name: `原生格式展示：${materialsOne.materials[8].path}` }).click()
+  await materialArticle('mat_broken').getByRole('button', { name: `预览原文件：${materialsOne.materials[8].path}` }).click()
   await page.getByText('无法预览该材料').waitFor()
   const brokenText = await bodyText()
   assert(brokenText.includes('来源文件无法打开'), 'damaged material must show the decoded service reason')
@@ -1344,7 +1355,7 @@ async (page, basePath = '', output) => {
   await page.waitForTimeout(100)
   assert((await urls()).revoked.includes(autoMaterialUrl), 'switching tabs must release the auto-preview PDF URL')
   await drawerTab('全部材料').click()
-  await materialArticle('mat_four_docx').getByRole('button', { name: `原生格式展示：${materialsFour.materials[0].path}` }).click()
+  await materialArticle('mat_four_docx').getByRole('button', { name: `预览原文件：${materialsFour.materials[0].path}` }).click()
   await previewFrame().waitFor()
   await drawer().getByRole('button', { name: '关闭' }).click()
   await drawer().waitFor({ state: 'detached' })
@@ -1356,7 +1367,7 @@ async (page, basePath = '', output) => {
   await expectSidebarOpen()
   await drawer().waitFor()
   const overrideReader = drawer().locator('section[aria-label="材料正文"]')
-  await drawer().getByRole('button', { name: 'md 格式展示：补充说明' }).click()
+  await drawer().getByRole('button', { name: '渲染 Markdown：补充说明' }).click()
   await overrideReader.getByText('边界材料已归档。').waitFor({ timeout: 6000 })
   await page.waitForTimeout(1000)
   assert(await overrideReader.isVisible(), 'late materials response must not replace the user\'s markdown view')
@@ -1412,13 +1423,13 @@ async (page, basePath = '', output) => {
   await quickDrawer.getByRole('button', { name: '源文件', exact: true }).nth(3).click()
   await expectSidebarOpen()
   await drawer().waitFor()
-  await page.getByText('没有可原生预览的材料，可手动选择 md 格式展示。').waitFor()
+  await page.getByText('无法预览原文件。请在材料栏点击「渲染 Markdown」阅读正文。').waitFor()
   assert((await previewFrame().count()) === 0, 'no native candidate must not open a PDF')
   assert((await drawer().locator('section[aria-label="材料正文"]').count()) === 0, 'no native candidate must not open markdown')
   assert(markdownReads === readsBeforeNoNative, 'no native candidate must not export markdown')
   assert(await drawerTab('全部材料').getAttribute('aria-selected') === 'false', 'no native candidate must keep the evidence list in place')
   await drawerTab('全部材料').click()
-  assert((await materialArticle('mat_four_txt').getByRole('button', { name: `md 格式展示：${materialsFour.materials[1].path}` }).count()) === 1, 'no native candidate must keep available md actions')
+  assert((await materialArticle('mat_four_txt').getByRole('button', { name: `渲染 Markdown：${materialsFour.materials[1].path}` }).count()) === 1, 'no native candidate must keep available md actions')
   await drawer().getByRole('button', { name: '关闭' }).click()
   await drawer().waitFor({ state: 'detached' })
   delete materialPlans[`${RUN_FOUR}:${ITEM_FOUR}`]
@@ -1448,7 +1459,7 @@ async (page, basePath = '', output) => {
   await overlay.waitFor({ state: 'hidden' })
   assert(await menuButton().evaluate(el => el === document.activeElement), 'Escape restores the material list opener')
   await openSidebar()
-  await materialArticle('mat_four_docx').getByRole('button', { name: `原生格式展示：${materialsFour.materials[0].path}` }).click()
+  await materialArticle('mat_four_docx').getByRole('button', { name: `预览原文件：${materialsFour.materials[0].path}` }).click()
   await previewFrame().waitFor()
   await page.waitForTimeout(100)
   assert(!await sidebar().isVisible() && await previewFrame().isVisible(), 'manual native click should reveal the preview on narrow screens')
@@ -1558,7 +1569,7 @@ async (page, basePath = '', output) => {
   await readerPane.getByRole('status').getByText('正在读取正文…').waitFor()
   await drawerTab('全部材料').click()
   const materialPath = materialsOne.materials[1].path
-  await materialArticle('mat_txt').getByRole('button', { name: `md 格式展示：${materialPath}` }).click()
+  await materialArticle('mat_txt').getByRole('button', { name: `渲染 Markdown：${materialPath}` }).click()
   await readerPane.getByText(`材料正文：${materialPath}`).waitFor()
   await page.waitForTimeout(800)
   assert((await readerPane.getByText(`材料正文：${materialPath}`).count()) === 1, 'the current material reader must survive the abandoned evidence read')
@@ -1575,7 +1586,7 @@ async (page, basePath = '', output) => {
   await drawer().waitFor({ state: 'detached' })
   await page.waitForTimeout(800)
   assert((await page.locator('section[aria-label="材料正文"]').count()) === 0, 'closing must remove the Markdown reader')
-  assert((await page.getByText(/暂时无法读取正文|正文排版失败/).count()) === 0, 'closing must cancel the Markdown read without a late error')
+  assert((await page.getByText(/暂时无法读取正文|Markdown 渲染失败/).count()) === 0, 'closing must cancel the Markdown read without a late error')
   readingScenario = 'ok'
   delete readingDelays['ev-a']
 
@@ -1607,8 +1618,8 @@ async (page, basePath = '', output) => {
   if (output) await page.waitForTimeout(450)
   await fullWidth('native', previewFrame())
   const initialRequests = previewPaths.length
-  const zoom = drawer().getByLabel('原件缩放')
-  const pageInput = drawer().getByLabel('原件页码')
+  const zoom = drawer().getByLabel('原文件缩放')
+  const pageInput = drawer().getByLabel('原文件页码')
   const nextMatch = drawer().getByRole('button', { name: '下一处证据' })
   if (await nextMatch.isEnabled()) await nextMatch.click()
   assert((await frameSrc()).includes('#page=3&zoom=125,10,20'), 'next hit sets page and coordinates')
@@ -1627,7 +1638,7 @@ async (page, basePath = '', output) => {
   assert((await sidebar().boundingBox()).width < widthBefore, 'pointer resizing changes width')
   await snapshot('materials-desktop')
   await menuButton().click()
-  await drawer().getByRole('button', { name: '原件定位说明' }).click()
+  await drawer().getByRole('button', { name: '原文件定位说明' }).click()
   await drawer().getByText(/手动滚动、翻页和缩放无法同步/).waitFor()
   assert(previewPaths.length === initialRequests, 'layout, zoom and hit changes reuse a PDF')
   const current = (await frameSrc()).split('#')[0]
@@ -1648,7 +1659,7 @@ async (page, basePath = '', output) => {
   //     stale comparison rejection. No file contents or search queries persist.
   readingScenario = 'long'
   comparisonMode = 'long'
-  await toolbarMode('Markdown').click()
+  await toolbarMode('渲染 Markdown').click()
   const pane = reader.getByRole('region', { name: 'Markdown 阅读区' })
   await pane.waitFor()
   await expectSidebarOpen()
@@ -1667,25 +1678,25 @@ async (page, basePath = '', output) => {
   const scrollTop = locator => locator.evaluate(el => el.scrollTop)
   const markedTop = await scrollTop(pane)
   assert(markedTop > 800, 'the outline takes the reader to a later section')
-  await toolbarMode('对比').click()
+  await toolbarMode('对比两轮').click()
   await comparison.getByText('核对新增策略 130', { exact: true }).waitFor()
   await comparison.evaluate(el => { el.scrollTop = 540 })
-  await toolbarMode('原件').click()
+  await toolbarMode('预览原文件').click()
   await previewFrame().waitFor()
   assert((await frameSrc()).includes('#page=1&view=FitH'), 'returning to native restores the chosen page')
-  await toolbarMode('对比').click()
+  await toolbarMode('对比两轮').click()
   await comparison.getByText('核对新增策略 130', { exact: true }).waitFor()
   assert(Math.abs(await scrollTop(comparison) - 540) < 3, 'comparison position restored independently')
-  await toolbarMode('Markdown').click()
+  await toolbarMode('渲染 Markdown').click()
   await pane.waitFor()
   assert(Math.abs(await scrollTop(pane) - markedTop) < 3, 'Markdown position restored')
   assert(await font.inputValue() === '20', 'font choice restored')
   assert(await table.evaluate(el => el.scrollLeft) === 240, 'wide table position restored')
   comparisonMode = 'mismatch'
-  await toolbarMode('对比').click()
+  await toolbarMode('对比两轮').click()
   await comparison.getByText(/无法核对对比结果/).waitFor()
   assert(await comparison.getByRole('button', { name: /下载/ }).count() === 0, 'mismatched comparison cannot be downloaded')
-  await toolbarMode('Markdown').click()
+  await toolbarMode('渲染 Markdown').click()
   await pane.waitFor()
   const search = reader.getByPlaceholder('在正文中查找')
   await search.fill('核对当前访问策略')
@@ -1695,11 +1706,15 @@ async (page, basePath = '', output) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
   await openSidebar()
+  assert(await readingHint.isVisible(), '触屏使用材料栏时能看到正文阅读方式，不需要悬停')
   await snapshot('materials-mobile')
   await resizeBar.press('Home')
   assert((await sidebar().boundingBox()).width <= 320, 'mobile material width can be adjusted')
   await page.keyboard.press('Escape')
   await snapshot('markdown-mobile-large')
+  for (const name of modeNames) {
+    assert(await toolbarMode(name).evaluate(el => el.clientWidth >= el.scrollWidth && el.getBoundingClientRect().right <= innerWidth), '放大文字后仍能读全 ' + name)
+  }
   assert(await drawer().evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'large mobile text must not clip the reader')
   await page.keyboard.press('Escape')
   await drawer().waitFor({ state: 'detached' })
@@ -1712,7 +1727,7 @@ async (page, basePath = '', output) => {
   await locate('监听端口').click()
   await previewFrame().waitFor()
   assert((await frameSrc()).includes('#page=1&view=FitH'), 'a new file opens fit to width on mobile')
-  assert(await toolbarMode('原件').count() === 0, 'a native-only source needs no format switcher')
+  assert(await toolbarMode('预览原文件').count() === 0, 'a native-only source needs no format switcher')
   if (output) await page.waitForTimeout(450)
   await snapshot('mobile-fit')
   previews['ev-c'] = { mode: 'scanned' }

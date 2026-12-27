@@ -19,7 +19,7 @@
         <Input
           v-model="pageInput"
           class="num w-12 px-1 text-center sm:w-16"
-          aria-label="原件页码"
+          aria-label="原文件页码"
           inputmode="numeric"
           pattern="[1-9][0-9]*"
           maxlength="8"
@@ -29,12 +29,12 @@
         />
         <Button type="submit" variant="outline" aria-label="跳转到指定页">跳转</Button>
       </form>
-      <NativeSelect v-model="location.zoom" aria-label="原件缩放" class="shrink-0" @change="refreshFrame">
+      <NativeSelect v-model="location.zoom" aria-label="原文件缩放" class="shrink-0" @change="refreshFrame">
         <NativeSelectOption value="fit">适宽</NativeSelectOption>
         <NativeSelectOption v-for="percent in [75, 100, 125, 150, 200]" :key="percent" :value="String(percent)">{{ percent }}%</NativeSelectOption>
       </NativeSelect>
       <Button
-        type="button" variant="ghost" size="icon" aria-label="原件定位说明" title="原件定位说明"
+        type="button" variant="ghost" size="icon" aria-label="原文件定位说明" title="原文件定位说明"
         :aria-expanded="showHelp" aria-controls="reader-location-help" @click="showHelp = !showHelp"
       >
         <Info data-icon="inline-start" aria-hidden="true" />

@@ -106,7 +106,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import {
-  BookUser, Boxes, Calculator, CircleCheck, Clock3, CornerDownLeft, Download,
+  BookUser, Boxes, Calculator, CircleCheck, CornerDownLeft, Grid2X2, Download,
   KeyRound, LayoutDashboard, ListChecks, PanelRightOpen, Plus, RefreshCw,
   Search, Settings, TriangleAlert, X,
 } from 'lucide-vue-next'
@@ -134,7 +134,7 @@ const activeId = ref('')
 const navDefinitions = [
   { key: 'overview', label: '审核工作台', alias: '概览', subtitle: '待整改系统、最近审核与任务进度', icon: LayoutDashboard },
   { key: 'systems', label: '系统登记簿', subtitle: '全部在管系统筛选、排序与报告', icon: Boxes },
-  { key: 'milestones', label: '交维总进度', subtitle: '全量事件时间线与 AI 进度洞察', icon: Clock3 },
+  { key: 'milestones', label: '材料域审核', alias: '交维总进度', subtitle: '登记簿中的各域审核结论与任务状态', icon: Grid2X2 },
   { key: 'tasks', label: '审核任务', subtitle: '进行中阶段进度与历史记录', icon: ListChecks },
   { key: 'contacts_book', label: '负责人列表', subtitle: '维护全局通知负责人通讯录', icon: BookUser },
   { key: 'workload', label: '纳管工作量', subtitle: 'OS 与中间件纳管人天测算', icon: Calculator },

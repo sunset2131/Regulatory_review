@@ -1,7 +1,7 @@
 // Parse only the subset produced by document_service/markdown.py. All content
 // stays text, including HTML, URLs, image syntax and document-supplied IDs.
 export function parseReading(source) {
-  const limit = () => { throw new Error('正文排版过于复杂，请查看源文件版式。') }
+  const limit = () => { throw new Error('正文过长或排版过于复杂，无法渲染 Markdown。请核对原文件。') }
   if (new TextEncoder().encode(source).length > 2 * 1024 * 1024) limit()
   const blocks = []
   const lines = []

@@ -3,6 +3,7 @@ import { settingsGroupKey } from './useSettings'
 import { createWorkspaceHistory } from '../lib/workspaceHistory'
 import { nearestSystemId, systemIds, systemPosition } from '../lib/systemSequence'
 
+export const isRegisterView = key => key === 'systems' || key === 'milestones'
 const isSettings = () => /\/settings\/?$/.test(location.pathname)
 const currentGroup = () => settingsGroupKey(new URLSearchParams(location.search).get('group'))
 
@@ -184,12 +185,16 @@ export function useWorkspaceNavigation({
     }
   })
 
-  watch([activeNav, () => activeNav.value === 'system' && systemId.value], () => {
+  watch([activeNav, () => activeNav.value === 'system' && systemId.value], ([nav], [previous]) => {
     const main = workspace.value
     if (!main) return
     main.scrollTop = resumeScroll || 0
     resumeScroll = null
     if (registerTarget.value || blocked()) return
+    if (isRegisterView(nav) && isRegisterView(previous)) {
+      main.querySelector('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
+      return
+    }
     main.focus({ preventScroll: true })
   }, { flush: 'post' })
 

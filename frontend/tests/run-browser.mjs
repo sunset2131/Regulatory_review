@@ -17,7 +17,7 @@ const measuring = requested.length === 1 && requested[0] === '--measure'
 const suites = readdirSync(dir).filter(file => /\.e2e\.m?js$/.test(file)).flatMap(file => {
   const name = file.split('.e2e.')[0]
   const runs = [{ name, file, prefix: '' }]
-  if (['evidence-drawer', 'extraction', 'extraction-races', 'extraction-source', 'module-loading'].includes(name)) {
+  if (['evidence-drawer', 'extraction', 'extraction-races', 'extraction-source', 'module-loading', 'register-views'].includes(name)) {
     runs.push({ name: name + '-prefix', file, prefix: '/material-review' })
   }
   return runs

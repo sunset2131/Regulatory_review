@@ -20,7 +20,7 @@
             <Button type="button" variant="secondary" @click="download('before', result.previous_run_no)">下载基准 Markdown</Button>
             <Button type="button" variant="secondary" @click="download('after', result.current_run_no)">下载本轮 Markdown</Button>
           </div>
-          <p class="mt-3 text-xs leading-5 text-slate-500">仅比较生成的 Markdown。请结合原件核对图表、签章和整改情况。</p>
+          <p class="mt-3 text-xs leading-5 text-slate-500">这里只对比两轮提取的正文。图表、签章和整改情况请核对原文件。</p>
           <p v-if="result.before.warnings?.length || result.after.warnings?.length" class="mt-1 text-xs text-amber-800">部分内容可能未能提取。</p>
         </template>
       </div>
@@ -55,7 +55,7 @@ const messages = {
 }
 const notes = {
   inherited: '本轮未提交同路径文件。若文件改名或移动，请另行核对。',
-  no_baseline: '可能是新增、改名或移动，请核对原件。',
+  no_baseline: '文件可能是新增的，也可能改过名或换了位置，请核对原文件。',
 }
 const result = shallowRef(null)
 const loading = ref(false)

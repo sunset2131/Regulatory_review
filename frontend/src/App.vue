@@ -3,7 +3,7 @@
     <a class="skip-link" href="#workspace" @click.prevent="workspace?.focus()">跳到主内容</a>
     <SideNav
       :groups="navGroups"
-      :active="activeNav"
+      :active="registerPage ? 'systems' : activeNav"
       :open="navOpen"
       :collapsed="sidebarCollapsed"
       @select="handleNav"
@@ -116,42 +116,38 @@
               />
             </template>
 
-            <!-- 系统登记簿 -->
-            <template v-else-if="activeNav === 'systems'">
-              <SystemsView
-                :systems="systems"
-                :state="registerState"
-                :rows="registerRows"
-                :ordered="registerOrder"
-                :loading="systemsLoading"
-                :error="systemsError"
-                :restore-target="registerTarget"
-                @change="changeRegister"
-                @restored="registerTarget = null"
-                @refresh="loadSystems()"
-                @open-system="openSystem($event, registerOrder)"
-                @quick-view="openQuickDrawer($event, registerOrder)"
-                @open-rectification="openSystemRectification($event, registerOrder)"
-                @upload="openUpload('new')"
-              />
-            </template>
-
-            <!-- 每个系统只占一行，历史事件在系统的交维进度内。 -->
-            <template v-else-if="activeNav === 'milestones'">
-              <div>
-                <h1 class="page-title">交维总进度</h1>
-                <p class="mt-1 text-sm text-muted-foreground">按系统查看各材料域的审核结论与任务状态。</p>
-              </div>
-              <MilestoneOverview
-                :systems="systems"
-                :loading="systemsLoading"
-                :error="systemsError"
-                :navigation="milestoneNavigation"
-                @open-system="enterSystem($event.id, $event)"
-                @quick-view="openQuickDrawer($event.system, $event.ordered)"
-                @refresh="loadSystems()"
-              />
-            </template>
+            <!-- 两个登记簿视图共用页头，独立保留筛选、分页和详情返回定位。 -->
+            <SystemRegister v-else-if="registerPage" :view="activeNav" @select="handleNav">
+              <template #systems>
+                <SystemsView
+                  :systems="systems"
+                  :state="registerState"
+                  :rows="registerRows"
+                  :ordered="registerOrder"
+                  :loading="systemsLoading"
+                  :error="systemsError"
+                  :restore-target="registerTarget"
+                  @change="changeRegister"
+                  @restored="registerTarget = null"
+                  @refresh="loadSystems()"
+                  @open-system="openSystem($event, registerOrder)"
+                  @quick-view="openQuickDrawer($event, registerOrder)"
+                  @open-rectification="openSystemRectification($event, registerOrder)"
+                  @upload="openUpload('new')"
+                />
+              </template>
+              <template #milestones>
+                <DomainReviewMatrix
+                  :systems="systems"
+                  :loading="systemsLoading"
+                  :error="systemsError"
+                  :navigation="milestoneNavigation"
+                  @open-system="enterSystem($event.id, $event)"
+                  @quick-view="openQuickDrawer($event.system, $event.ordered)"
+                  @refresh="loadSystems()"
+                />
+              </template>
+            </SystemRegister>
 
             <!-- 审核任务 -->
             <template v-else-if="activeNav === 'tasks'">
@@ -572,7 +568,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { useSystemRegister } from './composables/useSystemRegister'
 import { useWorkbench } from './composables/useWorkbench'
 import { matchesFailedDomain } from './components/overview/workbench'
-import { useWorkspaceNavigation } from './composables/useWorkspaceNavigation'
+import { isRegisterView, useWorkspaceNavigation } from './composables/useWorkspaceNavigation'
 import { useWorkspaceMotion } from './composables/useWorkspaceMotion'
 import { resolveSequence, systemIds } from './lib/systemSequence'
 import {
@@ -584,6 +580,7 @@ import ViewLoadState from './components/layout/ViewLoadState.vue'
 import TopBar from './components/layout/TopBar.vue'
 import CommandPalette from './components/layout/CommandPalette.vue'
 import OverviewView from './components/overview/OverviewView.vue'
+import SystemRegister from './components/systems/SystemRegister.vue'
 import SystemsView from './components/systems/SystemsView.vue'
 import SystemQuickDrawer from './components/systems/SystemQuickDrawer.vue'
 import SystemHeader from './components/systems/SystemHeader.vue'
@@ -626,7 +623,7 @@ function lazyView(loader) {
 const TasksView = lazyView(() => import('./components/views/TasksView.vue'))
 const WorkloadView = lazyView(() => import('./components/views/WorkloadView.vue'))
 const AddressBookView = lazyView(() => import('./components/views/AddressBookView.vue'))
-const MilestoneOverview = lazyView(() => import('./components/views/MilestoneOverview.vue'))
+const DomainReviewMatrix = lazyView(() => import('./components/views/DomainReviewMatrix.vue'))
 const MilestoneView = lazyView(() => import('./components/views/MilestoneView.vue'))
 const MonitorCommandsView = lazyView(() => import('./components/views/MonitorCommandsView.vue'))
 const RectificationView = lazyView(() => import('./components/views/RectificationView.vue'))
@@ -669,7 +666,7 @@ const tabs = [
   { key: 'monitor', label: '监控命令参考', icon: SquareTerminal },
   { key: 'rectification', label: '整改清单', icon: ListTodo },
   { key: 'contacts', label: '负责人', icon: Users },
-  { key: 'progress', label: '交维进度', icon: Clock3 },
+  { key: 'progress', label: '交维历程', icon: Clock3 },
 ]
 
 const activeTab = ref('report')
@@ -730,9 +727,13 @@ const {
   notify: message => showToast({ title: '系统列表有变化', message, tone: 'warn', icon: Clock3 }),
 })
 
-const workspaceKey = computed(() => activeNav.value === 'system' ? `system-${systemId.value || 'none'}` : activeNav.value)
-const { workspacePage, revealTab } = useWorkspaceMotion(workspaceKey)
-const tablePage = computed(() => ['systems', 'milestones', 'contacts_book'].includes(activeNav.value))
+const registerPage = computed(() => isRegisterView(activeNav.value))
+const workspaceKey = computed(() => {
+  if (registerPage.value) return 'systems'
+  return activeNav.value === 'system' ? `system-${systemId.value || 'none'}` : activeNav.value
+})
+const { workspacePage, revealTab } = useWorkspaceMotion(workspaceKey, activeNav)
+const tablePage = computed(() => registerPage.value || activeNav.value === 'contacts_book')
 const wideWorkspace = computed(() => tablePage.value || ['overview', 'workload'].includes(activeNav.value)
   || (activeNav.value === 'system' && activeTab.value === 'extracted'))
 
@@ -812,7 +813,6 @@ const navGroups = computed(() => [
     items: [
       { key: 'overview', label: '审核工作台', icon: LayoutDashboard },
       { key: 'systems', label: '系统登记簿', icon: Boxes, count: systems.value.length },
-      { key: 'milestones', label: '交维总进度', icon: Clock3 },
       { key: 'tasks', label: '审核任务', icon: ListChecks, count: activeReviewTasks.value.length },
       { key: 'contacts_book', label: '负责人列表', icon: BookUser },
       { key: 'workload', label: '纳管工作量', icon: Calculator },
@@ -835,7 +835,7 @@ const quickDrawerSystems = computed(() => resolveSequence(quickDrawerListIds.val
 const NAV_LABELS = {
   overview: '审核工作台',
   systems: '系统登记簿',
-  milestones: '交维总进度',
+  milestones: '系统登记簿',
   tasks: '审核任务',
   contacts_book: '负责人列表',
   workload: '纳管工作量',
@@ -855,6 +855,12 @@ const breadcrumbs = computed(() => {
       { label: NAV_LABELS[sourceNav.value], nav: sourceNav.value, clickable: true },
       { label: sysName, action: 'reset-report', clickable: activeTab.value !== 'report' },
       { label: tabLabel },
+    ]
+  }
+  if (activeNav.value === 'milestones') {
+    return [
+      { label: '系统登记簿', nav: 'systems', clickable: true },
+      { label: '材料域审核' },
     ]
   }
   if (activeNav.value === 'settings') {

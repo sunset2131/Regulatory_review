@@ -90,16 +90,16 @@ export default async function milestoneHistory(page, prefix, output) {
     }
     return false
   } })
-  await button(page, /交维总进度/).click()
+  await button(page, /材料域审核/).click()
   await page.setViewportSize({ width: 375, height: 900 })
   const main = page.locator('#workspace')
-  await button(main.locator('[data-progress-row="1"]'), '查看历史').click()
-  const panel = main.getByRole('region', { name: '系统交维进度' })
+  await button(main.locator('[data-progress-row="1"]'), '查看历程').click()
+  const panel = main.getByRole('region', { name: '系统交维历程' })
   const latestCard = event(panel, 'run:101')
   const oldCard = event(panel, 'run:91')
-  const selector = panel.getByRole('combobox', { name: '交维进度材料域' })
+  const selector = panel.getByRole('combobox', { name: '交维历程材料域' })
   await panel.getByRole('alert').filter({ hasText: '读取历史暂时失败' }).waitFor()
-  await main.getByRole('tab', { name: '交维进度', selected: true }).waitFor()
+  await main.getByRole('tab', { name: '交维历程', selected: true }).waitFor()
   await page.waitForFunction(() => {
     const tab = document.querySelector('#workspace [role="tab"][aria-selected="true"]')
     if (!tab) return false

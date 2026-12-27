@@ -7,11 +7,11 @@
         </Button>
         <nav v-if="position.current" aria-label="连续查看系统" class="flex max-w-full flex-wrap items-center gap-1.5 sm:gap-3">
           <Button type="button" variant="outline" size="sm" :disabled="saving || editing || !position.previous" @click="$emit('step', position.previous)">
-            <ChevronLeft data-icon="inline-start" aria-hidden="true" /> 上一系统
+            <ChevronLeft data-icon="inline-start" class="max-[23rem]:hidden" aria-hidden="true" /> 上一系统
           </Button>
           <span class="num text-xs text-[color:var(--color-muted)]" aria-live="polite">{{ position.current }} / {{ position.total }}</span>
           <Button type="button" variant="outline" size="sm" :disabled="saving || editing || !position.next" @click="$emit('step', position.next)">
-            下一系统 <ChevronRight data-icon="inline-end" aria-hidden="true" />
+            下一系统 <ChevronRight data-icon="inline-end" class="max-[23rem]:hidden" aria-hidden="true" />
           </Button>
         </nav>
       </div>
@@ -25,7 +25,7 @@
       <template v-else>
         <!-- 标题、元信息与审核结论 -->
         <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
-          <div class="min-w-0 flex-1">
+          <div class="min-w-0 max-sm:w-full sm:flex-1">
             <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
               <template v-if="editing">
                 <Input
@@ -74,26 +74,29 @@
 
         <!-- 指标与操作按钮同一行；没有轮次时只保留操作入口 -->
         <div class="flex flex-wrap items-center gap-x-6 gap-y-4 border-t border-slate-200/70 pt-4">
-          <dl v-if="metrics" class="flex flex-wrap items-center gap-x-8 gap-y-3">
+          <dl v-if="metrics" aria-label="审核指标"
+            class="system-metrics num grid w-full grid-cols-2 gap-x-5 gap-y-3 text-lg font-bold leading-tight text-foreground sm:w-auto sm:grid-cols-[repeat(4,max-content)] sm:gap-x-8 sm:text-xl"
+          >
             <div>
-              <dt class="text-xs text-slate-400 font-medium">{{ aggregate ? '整体均分' : '本轮均分' }}</dt>
-              <dd class="num mt-1 text-2xl font-bold leading-none text-slate-900">{{ formatScore(metrics.score) }} <span class="text-xs font-normal text-slate-400">分</span></dd>
+              <dt>{{ aggregate ? '整体均分' : '本轮均分' }}</dt>
+              <dd>{{ scoreText }} <small v-if="scoreText !== '—'">分</small></dd>
             </div>
             <div>
-              <dt class="text-xs text-slate-400 font-medium">通过 / 未通过</dt>
-              <dd class="num mt-1 text-xl font-bold leading-none text-slate-900 flex items-center gap-1.5">
-                <span class="text-emerald-700">{{ metrics.passed }}</span>
-                <span class="text-slate-300">/</span>
-                <span class="text-rose-700">{{ metrics.failed }}</span>
+              <dt>通过 / 未通过</dt>
+              <dd>
+                <span class="text-success">{{ metrics.passed }}</span>
+                <span class="mx-1 text-muted-foreground">/</span>
+                <span class="text-destructive">{{ metrics.failed }}</span>
               </dd>
             </div>
             <div>
-              <dt class="text-xs text-slate-400 font-medium">材料覆盖</dt>
-              <dd class="num mt-1 text-xl font-bold leading-none text-slate-900">{{ formatPercent(metrics.coverage) }}</dd>
+              <dt>材料覆盖</dt>
+              <dd>{{ formatPercent(metrics.coverage) }}</dd>
             </div>
             <div>
-              <dt class="text-xs text-slate-400 font-medium">{{ metrics.extraLabel }}</dt>
-              <dd class="mt-1 text-sm font-semibold leading-none text-slate-700">{{ metrics.extraText }}</dd>
+              <dt>{{ aggregate ? '材料域' : '审核类型' }}</dt>
+              <dd v-if="aggregate">{{ metrics.domainCount ?? '—' }} <small v-if="metrics.domainCount">个</small></dd>
+              <dd v-else>{{ metrics.reviewType }}</dd>
             </div>
           </dl>
           <p v-else class="text-sm text-[color:var(--color-muted)]">{{ aggregate ? '该系统还没有审核轮次。' : '该轮还没有可展示的指标。' }}</p>
@@ -194,8 +197,7 @@ const metrics = computed(() => {
       passed: run.passed ?? '—',
       failed: run.failed ?? '—',
       coverage: run.coverage_rate,
-      extraLabel: '审核类型',
-      extraText: reviewTypeText(run.review_type),
+      reviewType: reviewTypeText(run.review_type),
     }
   }
   const summary = props.summary
@@ -205,11 +207,10 @@ const metrics = computed(() => {
     passed: summary?.passed ?? system.overall_passed ?? '—',
     failed: summary?.failed ?? system.overall_failed ?? '—',
     coverage: summary?.coverage_rate ?? overallCoverage(system),
-    extraLabel: '材料域',
-    extraText: (summary?.domains || system.review_domains)?.length
-      ? `${(summary?.domains || system.review_domains).length} 个` : '—',
+    domainCount: (summary?.domains || system.review_domains)?.length || null,
   }
 })
+const scoreText = computed(() => formatScore(metrics.value?.score))
 
 // 复审与人工确认都只在存在未通过时才有意义。
 const showRecheck = computed(() => sealStatus.value === 'failed' && (props.aggregate ? true : isLatest.value))
@@ -279,3 +280,13 @@ async function commit() {
   }
 }
 </script>
+
+<style scoped>
+.system-metrics :is(dt, small) {
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-muted-foreground);
+}
+.system-metrics dt { margin-bottom: .25rem; }
+</style>

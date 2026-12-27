@@ -388,7 +388,7 @@ curl -OJ "http://localhost:8000/api/systems/5/extractions.xlsx?run_id=14"
 
 ### `GET /api/milestones`
 
-- 用途：查询全局交维进度时间线，供前端汇总不同系统当前进度。
+- 查询全局交维事件时间线。系统登记簿的材料域审核使用 `GET /api/systems` 的按域摘要，单系统交维历程通过 `GET /api/systems/{id}/milestones` 查看。
 - 查询参数：`limit`（默认 50，范围 1–100）、`offset`（默认 0，非负）；可选 `processing_status=queued|running|succeeded|failed`、`status=passed|failed`（审核结论）、`summary_status=pending|generating|ready|failed`。三类状态独立过滤，不可互换。
 - 排序：`event_at` 倒序；`total` 为符合筛选条件的事件数。
 - 成功：`200`，返回 `{"items":[MilestoneEvent],"total":1,"limit":50,"offset":0}`。

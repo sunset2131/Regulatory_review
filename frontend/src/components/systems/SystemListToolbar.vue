@@ -5,10 +5,12 @@
       <slot />
       <div class="last-filter min-w-0" :class="{ 'with-sort': $slots.sort }"><slot name="last" /></div>
       <div v-if="$slots.sort" class="min-w-0 sm:hidden"><slot name="sort" /></div>
-      <Button variant="outline" :disabled="!canReset" @click="$emit('reset')">重置筛选</Button>
-      <Button variant="outline" :aria-disabled="loading" @click="!loading && $emit('refresh')">
-        <RefreshCw data-icon="inline-start" aria-hidden="true" />刷新
-      </Button>
+      <div class="filter-actions contents">
+        <Button variant="outline" :disabled="!canReset" @click="$emit('reset')">重置筛选</Button>
+        <Button variant="outline" :aria-disabled="loading" @click="!loading && $emit('refresh')">
+          <RefreshCw data-icon="inline-start" aria-hidden="true" />刷新
+        </Button>
+      </div>
     </div>
     <div class="flex flex-wrap items-center gap-2 empty:hidden">
       <div v-if="!loading && !error" class="system-summary num flex flex-wrap items-center gap-2 text-xs" role="status" aria-label="筛选结果">
@@ -77,6 +79,12 @@ const counts = computed(() => {
   @media (width < 40rem) {
     .last-filter.with-sort { grid-column: auto; }
   }
+}
+@container (18rem <= width <= 36rem) {
+  .last-filter:not(.with-sort) { grid-column: auto; }
+  .last-filter:not(.with-sort) + .filter-actions { display: flex; gap: .5rem; }
+  .last-filter:not(.with-sort) + .filter-actions button { flex: auto; padding-inline: .25rem; }
+  .last-filter:not(.with-sort) + .filter-actions svg { display: none; }
 }
 @container (max-width: 25rem) {
   .system-summary { gap: .375rem; }

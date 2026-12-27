@@ -10,9 +10,9 @@
           <span v-else-if="activeTasks.length" class="num text-muted-foreground">审核中 {{ running }} · 排队 {{ queued }}</span>
           <ChevronRight data-icon="inline-end" aria-hidden="true" />
         </Button>
-        <Button variant="outline" size="sm" aria-label="查看交维总进度" @click="$emit('go', 'milestones')">
-          <ListFilter data-icon="inline-start" aria-hidden="true" />
-          <span><span class="progress-verb">查看</span>交维总进度</span>
+        <Button variant="outline" size="sm" aria-label="查看材料域审核" @click="$emit('go', 'milestones')">
+          <Grid2X2 data-icon="inline-start" aria-hidden="true" />
+          <span><span class="progress-verb">查看</span>材料域审核</span>
           <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
         </Button>
       </div>
@@ -96,7 +96,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { AlertCircle, ArrowRight, ArrowUpRight, ChevronRight, CircleCheck, Gauge, Layers, ListChecks, ListFilter, TriangleAlert } from 'lucide-vue-next'
+import { AlertCircle, ArrowRight, ArrowUpRight, ChevronRight, CircleCheck, Gauge, Layers, ListChecks, Grid2X2, TriangleAlert } from 'lucide-vue-next'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardTitle } from '@/components/ui/card'

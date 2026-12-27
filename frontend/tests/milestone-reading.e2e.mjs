@@ -76,9 +76,9 @@ export default async function milestoneReading(page, prefix, output) {
     return true
   } })
   const main = page.locator('#workspace')
-  await button(page, /交维总进度/).click()
-  await button(main.locator('[data-progress-row="1"]'), '查看历史').click()
-  const panel = main.getByRole('region', { name: '系统交维进度' })
+  await button(page, /材料域审核/).click()
+  await button(main.locator('[data-progress-row="1"]'), '查看历程').click()
+  const panel = main.getByRole('region', { name: '系统交维历程' })
   const card = panel.locator('[data-event="run:101"]')
   const older = panel.locator('[data-event="run:98"]')
   const plain = panel.locator('[data-event="run:97"]')
@@ -158,11 +158,11 @@ export default async function milestoneReading(page, prefix, output) {
 
   // 清单里已经登记了 S 域，首轮尚未完成，不能将其当成一次有效审核。
   systems[0].review_domains.push('S')
-  await button(panel, '刷新进度').click()
+  await button(panel, '刷新历程').click()
   await panel.getByText('原始未通过 未知', { exact: true }).waitFor()
   const byDomain = panel.getByRole('list', { name: '各域最新有效审核' })
   assert.equal(await byDomain.getByRole('listitem').count(), 1)
-  const selector = panel.getByRole('combobox', { name: '交维进度材料域' })
+  const selector = panel.getByRole('combobox', { name: '交维历程材料域' })
   await selector.selectOption('S')
   await panel.getByText('暂无审核历史').waitFor()
   await panel.getByText('当前范围暂无有效审核。').waitFor()

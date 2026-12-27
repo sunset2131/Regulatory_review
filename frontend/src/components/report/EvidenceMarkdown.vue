@@ -26,7 +26,7 @@
         </ButtonGroup>
       </div>
     </div>
-    <ReadingLoading v-if="loading" :label="phase === 'layout' ? '正在排版正文…' : '正在读取正文…'" />
+    <ReadingLoading v-if="loading" :label="phase === 'layout' ? '正在渲染 Markdown…' : '正在读取正文…'" />
     <div v-else-if="failure" role="alert" class="m-4 rounded-lg bg-amber-50 p-4 text-sm text-amber-950">
       <p>{{ failure }}</p>
       <Button v-if="retryable" type="button" variant="secondary" class="mt-3" :disabled="delay> 0" @click="load">
@@ -43,7 +43,7 @@
       </nav>
       <div ref="pane" tabindex="0" aria-label="Markdown 阅读区" role="region" :style="{ fontSize: fontSize / 16 + 'rem' }" class="reader min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-4 sm:px-6">
         <p class="mb-4 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-500">
-          正文已重新排版，图表、签章及原句请核对原件。{{ hasWarnings ? '部分内容可能未能提取。' : '' }}
+          这里显示的是重新排版的正文。图表、签章和原句请以原文件为准。{{ hasWarnings ? '部分内容可能未能提取。' : '' }}
         </p>
         <template v-for="(block, i) in documentData.blocks" :key="i">
           <div v-if="block.type === 'table'" class="my-4 max-w-full overflow-x-auto" :data-table="i" tabindex="0" role="region" aria-label="正文表格">
@@ -202,9 +202,9 @@ async function load() {
       if (!result.error) documentData.value = result
       finish(result.error)
     }
-    worker.onerror = () => finish('正文排版失败，请查看源文件。')
+    worker.onerror = () => finish('Markdown 渲染失败，请稍后重新打开这份材料。')
     phase.value = 'layout'
-    timeout = setTimeout(() => finish('正文排版超时，请查看源文件。'), 8000)
+    timeout = setTimeout(() => finish('Markdown 渲染超时，请稍后重新打开这份材料。'), 8000)
     worker.postMessage(raw)
   } catch (error) {
     if (controller.signal.aborted) return

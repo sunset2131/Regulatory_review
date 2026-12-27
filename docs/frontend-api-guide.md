@@ -569,9 +569,11 @@ const monitor = await apiJson<MonitorResponse>(
 await download(`/systems/${systemId}/monitor-commands.xlsx?run_id=${runId}`);
 ```
 
-## 7. 交维进度与 AI 说明
+## 7. 材料域审核、交维历程与 AI 说明
 
-交维时间线页面使用 `GET /api/milestones?view=feed&limit=30`。系统视图使用 `/api/systems/{id}/milestones`，参数相同。响应包含 `items`、匹配条数 `total`、`has_more` 和 `next_cursor`。继续加载时携带游标与原筛选。游标失效返回 `400`，页面重新读首屏。默认请求仍返回原有完整列表。
+系统登记簿的两个视图共用 `GET /api/systems`。材料域审核根据 `domain_summaries` 展示各域有效轮次，任务处理状态单列。打开矩阵无需逐个系统请求历史。全局时间线接口 `GET /api/milestones` 继续保留。
+
+单系统「交维历程」使用 `GET /api/systems/{id}/milestones?view=feed&limit=30`，按需传入 `review_domain`。响应包含 `items`、匹配条数 `total`、`has_more` 和 `next_cursor`。继续加载时携带游标与原筛选。游标失效返回 `400`，页面重新读首屏。默认请求仍返回原有完整列表。
 
 `view=feed` 的全局搜索先按审核状态选出最近最多 1,000 条候选，再应用材料域与 `q`。`stats.total` 是未筛选总数，其他统计来自未筛选的最近窗口，`stats.window_size` 是该窗口实际包含的事件数。系统模式另包含 `current`、`current_by_domain` 和 `summary_text`。
 
@@ -675,13 +677,13 @@ const preview = await apiBlob(
 
 预览成功返回 `200 application/pdf`。`X-Evidence-Preview-Status` 为 `ready` 时可以定位高亮，`evidence_not_found` 和 `scanned_pdf_unsupported` 时仍可阅读 PDF。客户端遇到空文件或非 PDF 内容类型时显示错误并保留报告摘录。
 
-打开「源文件」先加载「审核证据」，自动执行第一条可用的「原件」。仅当证据列表成功返回且没有可预览项，才自动读取同级 `/materials` 并选择第一份可预览文件。手动切换优先。自动转换失败时保留重试入口，不继续尝试下一份文件，也不自动请求正文。
+打开「源文件」先加载「审核证据」，对第一条可用证据自动执行「预览原文件」。仅当证据列表成功返回且没有可预览项，才自动读取同级 `/materials` 并选择第一份可预览文件。手动切换优先。自动转换失败时保留重试入口，不继续尝试下一份文件，也不自动请求正文。
 
 「全部材料」使用清单返回的 `mat_` 标识调用 `/materials/{material_id}/preview.pdf`、`/markdown`、`/comparison`。行内 `can_compare` 决定是否显示对比按钮。材料的 `ready` 预览没有原句高亮，只有匹配坐标非空时才显示定位操作。材料正文和对比响应的 `evidence_id` 为该材料标识。
 
-列表中仅 `markdown_status=available` 显示「Markdown」。证据使用检查项所属的 `run_id`、`item_id` 和证据 ID 请求 `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown`。收到后比对请求标识和来源轮次，按文本排版标题、列表与表格，不执行 HTML，不加载外部图片。查找与下载复用当前正文，不再次发请求。旧接口或部署关闭时隐藏入口。切换模式、证据或关闭抽屉时取消旧请求并释放正文。
+材料可读且 `markdown_status=available` 时显示「渲染 Markdown」。证据使用检查项所属的 `run_id`、`item_id` 和证据 ID 请求 `GET /api/review-runs/{run_id}/items/{item_id}/evidence/{evidence_id}/markdown`。收到后比对请求标识和来源轮次，按文本排版标题、列表与表格，不执行 HTML，不加载外部图片。查找与下载复用当前正文，不再次发请求。旧接口或部署关闭时隐藏入口。切换模式、证据或关闭抽屉时取消旧请求并释放正文。
 
-复审证据列表顶层 `can_compare=true` 且行内支持阅读时提供「对比」。按原请求三元组调用同路径的 `/comparison`，核对原句来源，区分复审基准和基准材料实际来源。行差异按文本显示，下载复用同一响应。切回正文、预览或关闭抽屉时取消对比，忽略晚到响应。
+复审证据列表顶层 `can_compare=true` 且行内支持阅读时提供「对比两轮」。按原请求三元组调用同路径的 `/comparison`，核对原句来源，区分复审基准和基准材料实际来源。行差异按文本显示，下载复用同一响应。切回正文、预览或关闭抽屉时取消对比，忽略晚到响应。
 
 预览接口的错误正文也是 Blob：`fetchEvidencePreview` 会先把 JSON `detail` 解码出来，再交给统一错误入口，页面才能读到稳定错误码；不要把 Blob 正文当二进制丢弃或假定错误是纯文本。错误码为 `processing_timeout`（文件处理超时）、`service_unavailable`/`service_configuration_error`（文档服务暂不可用/配置异常）、`service_response_invalid`/`preview_worker_failed`（服务响应异常/预览进程失败）、`source_ambiguous`/`source_missing`/`archive_missing`/`unsupported_format`/`conversion_failed` 等，可附 32 位 `detail.request_id`。排查日志时注意平台与文档服务的请求标识是两个不同的值：平台看 `x-request-id`，文档服务看 `detail.request_id`，二者同时存在时应分别展示。
 
@@ -750,19 +752,19 @@ await apiJson(`/systems/${targetId}/force-pass?${params}`, {
 
 管理员界面要求填写确认说明。说明只通过 JSON 的 `reason` 字段提交，不放入地址、日志或浏览器存储。服务端取当前登录账号并记录确认时间。为兼容旧内部调用，接口也接受无请求体的请求，`reason` 为 `null`。
 
-人工确认的两个查询参数都必填。打开确认框时记录用户正在查看的 `run.id`，且该轮须为所选材料域最新一轮、状态为 `failed`。缺少参数返回 400。基准过期或系统有活动任务、上传时返回 409，应提示用户刷新并重新确认，禁止自动换用新轮次重试。成功后仅所选域追加一轮并异步生成进度说明，其他域结论不变。刷新系统列表、审核历史、整体汇总和交维进度。
+人工确认的两个查询参数都必填。打开确认框时记录用户正在查看的 `run.id`，且该轮须为所选材料域最新一轮、状态为 `failed`。缺少参数返回 400。基准过期或系统有活动任务、上传时返回 409，应提示用户刷新并重新确认，禁止自动换用新轮次重试。成功后仅所选域追加一轮并异步生成进度说明，其他域结论不变。刷新系统列表、审核历史、整体汇总和交维历程。
 
 ## 11. 前端页面到接口的对应关系
 
 | 页面或组件 | 首次加载 | 用户操作 | 操作后刷新 |
 |---|---|---|---|
-| 系统登记簿 | `GET /api/systems` | 修改名称：`PUT /api/systems/{id}/alias` | 系统列表、当前系统名称 |
+| 系统登记簿（系统列表与材料域审核） | `GET /api/systems` | 修改名称：`PUT /api/systems/{id}/alias` | 系统列表、当前系统名称 |
 | 投递纳管材料 | `GET /api/address-book/contacts?enabled=true`、`GET /api/material-templates`，从系统 `latest_runs_by_domain` 读取所选域基准 | `POST /api/review-uploads` 创建会话，`PUT /api/review-uploads/{uploadId}/content` 上传 ZIP，`GET` 或 `DELETE` 查询或取消会话 | `200` 展示待确认清单，需要时 POST 同一会话的 `/confirm`。收到 `202` 后轮询任务 |
 | 审核任务 | `GET /api/review-tasks?active=true` | `GET /api/review-tasks/{taskId}` | 任务终态后跳转系统详情 |
 | 系统详情/审核报告 | `GET /api/systems/{id}/review-summary?review_domain=all`、`review-items?review_domain=all`、`runs?review_domain=all`；历史单轮使用 `GET /api/review-runs/{runId}` | 按域/状态筛选检查项，证据、报告 PDF/XLSX、按域人工确认通过 | 系统列表、整体汇总、审核历史、进度 |
 | 信息提取 | `GET /api/systems/{id}/extractions/metadata?review_domain=all`，再按需查询分页行和资产概述；历史单轮传 `run_id` | 按域筛选、资产摘要重试、提取 XLSX 下载 | 当前台账；摘要重试后轮询摘要状态 |
 | 监控命令参考 | `GET /api/systems/{id}/monitor-commands?review_domain=all`；历史单轮传 `run_id` | 按域筛选、下载监控 XLSX | 无需重新审核 |
-| 交维进度 | `GET /api/milestones` 或 `GET /api/systems/{id}/milestones` | 摘要失败时 `POST /api/review-runs/{runId}/milestone-summary/retry` | 轮询直到摘要终态 |
+| 交维历程 | `GET /api/systems/{id}/milestones` | 摘要失败时 `POST /api/review-runs/{runId}/milestone-summary/retry` | 轮询直到摘要终态 |
 | 负责人 | `GET /api/address-book/contacts`、`GET /api/systems/{id}/contacts` | 新增/编辑负责人、替换系统负责人 | 当前负责人列表 |
 | 系统设置 | `GET /api/settings` | 保存分组 `PATCH /api/settings/groups/{group}`；通用文档解析服务测试 `POST /api/settings/groups/document_tools/test`；重载 `.env` `POST /api/settings/reload-env`；历史 `GET /api/settings/history` | 分组版本、字段来源、部署模式与测试结果 |
 

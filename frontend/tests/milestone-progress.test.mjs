@@ -98,8 +98,9 @@ test('进度快照复制展开列表，返回时重新定位系统所在页', as
   const nav = useMilestoneNavigation(ref(null))
   nav.change({ keyword: '原名', pageSize: 10, page: 2 })
   nav.toggle(12)
-  nav.mark(12, 'report', 'B')
+  nav.mark('report', 'B')
   const snapshot = nav.snapshot()
+  assert.deepEqual(snapshot.anchor, { action: 'report', domain: 'B' })
   nav.reset()
   nav.restore(snapshot, { id: 12, ids: [11, 12, 13] })
   assert.deepEqual(nav.state.expanded, [12])
@@ -108,6 +109,30 @@ test('进度快照复制展开列表，返回时重新定位系统所在页', as
   await nextTick()
   assert.equal(nav.state.page, 1)
   assert.equal(nav.pending.value, null)
+})
+
+test('跨系统返回时，明细未展开就聚焦对应域格，域缺失时再回到历程', async () => {
+  let focused
+  const control = (action, domain) => ({
+    dataset: { progressId: '13', action, domain },
+    getClientRects: () => [{}],
+    focus() { focused = [action, domain] },
+    scrollIntoView() {},
+  })
+  const buttons = [control('history'), control('cell', 'S-OS'), control('cell', 'B')]
+  const nav = useMilestoneNavigation(ref({ querySelectorAll: () => buttons }))
+  nav.toggle(12)
+  nav.mark('report', 'B')
+  const snapshot = nav.snapshot()
+  const restore = async () => {
+    nav.restore(snapshot, { id: 13, ids: [12, 13] })
+    await nav.locate([{ id: 12 }, { id: 13 }])
+  }
+  await restore()
+  assert.deepEqual(focused, ['cell', 'B'])
+  buttons.pop()
+  await restore()
+  assert.deepEqual(focused, ['history', undefined])
 })
 
 test('处理任务转换为审核轮次，删除旧事件并保留同域的其他轮次', () => {

@@ -55,6 +55,9 @@
       </div>
       <div class="flex min-h-0 min-w-0 flex-1">
         <ReaderSidebar ref="sidebar" :open="listOpen" :mode="listMode" @select="switchList" @close="listOpen = false">
+          <p v-if="listHasMarkdown" class="mb-3 text-balance text-xs leading-5 text-muted-foreground">
+            点「渲染 Markdown」可阅读和搜索正文。
+          </p>
           <TabsContent id="source-panel-evidence" as="section" value="evidence" class="min-w-0">
             <div class="flex items-center justify-between gap-2">
               <h3 class="text-sm font-semibold text-[color:var(--color-muted)]">证据与原句提取</h3>
@@ -209,7 +212,7 @@
             </div>
           </div>
           <NativeReader v-else-if="previewUrl" :key="viewKey" :url="previewUrl" :matches="matches" :note="previewNote" :position="position" />
-          <ReadingLoading v-else-if="previewLoading" label="正在生成原生格式预览…" />
+          <ReadingLoading v-else-if="previewLoading" label="正在生成原文件预览…" />
           <ReadingLoading v-else-if="listLoading && !listOpen" :label="listMode === 'evidence' ? '正在读取审核证据…' : '正在读取全部材料…'" />
           <div v-else class="m-auto max-w-xl overflow-auto p-5 text-center text-sm text-[color:var(--color-muted)]">
             <p :role="listError && !listOpen ? 'alert' : 'status'">{{ !listOpen && listError || autoNote || emptyPreviewHint }}</p>
@@ -279,6 +282,7 @@ const viewKey = computed(() => JSON.stringify([props.runId, itemId(), activeKind
 const position = computed(() => activeRow.value && positions.forView(props.runId, itemId(), activeKind.value, activeRow.value, viewMode.value))
 const listError = computed(() => listMode.value === 'evidence' ? evidenceError.value : materialsError.value)
 const listLoading = computed(() => listMode.value === 'evidence' ? evidenceLoading.value : materialsLoading.value)
+const listHasMarkdown = computed(() => (listMode.value === 'evidence' ? rows.value : materials.value).some(markdownAvailable))
 const copiedId = ref(null)
 // 顶层 run_no 与列表一起赋值、一起清空；缺失时显示「未记录」，不要把主键当成轮次。
 const itemRunNo = ref(null)
@@ -306,7 +310,7 @@ const PREVIEW_NOTES = {
 const PREVIEW_FAILURE_HINTS = {
   privacy_redacted: { hint: '该版本的服务未开放原文。', retryable: false },
   archive_missing: { hint: '该轮次的原始材料压缩包已不存在，历史原文无法在此预览。', retryable: false },
-  source_missing: { hint: '压缩包内找不到保存的原件，可能已被替换或删除。', retryable: false },
+  source_missing: { hint: '压缩包里找不到原文件，文件可能已被替换或删除。', retryable: false },
   source_ambiguous: { hint: '压缩包内有多份同名文件且无法用原句唯一确定，已停止定位以免展示错误来源。', retryable: false },
   unsupported_format: { hint: '该格式只保留文本证据，可在材料列表查看原文摘录。', retryable: false },
   sensitive_source: { hint: '敏感材料不开放新增预览与导出。', retryable: false },
@@ -324,8 +328,8 @@ const PREVIEW_FAILURE_HINTS = {
 }
 
 const MATERIAL_STATUS = {
-  ready: '原生可预览',
-  unsupported_format: '不支持原生预览',
+  ready: '可预览原文件',
+  unsupported_format: '无法预览原文件',
   sensitive_source: '敏感材料',
   document_limit_exceeded: '超出文档限制',
   source_missing: '来源缺失',
@@ -429,7 +433,7 @@ function materialNotes(row) {
   if (row?.parse_status === 'error') push('该来源轮次有解析失败记录，正文可能不可用。')
   if (row?.parse_status === 'warning') push('该来源轮次解析有告警，正文可能不完整。')
   const explainedMarkdown = new Set(['available', 'unsupported_format', 'sensitive_source', 'disabled', 'source_ambiguous', 'source_missing', 'evidence_missing'])
-  if (row?.markdown_status && !explainedMarkdown.has(row.markdown_status)) push('md 格式暂不可用。')
+  if (row?.markdown_status && !explainedMarkdown.has(row.markdown_status)) push('暂时无法渲染 Markdown。')
   return notes
 }
 
@@ -470,7 +474,7 @@ const emptyPreviewHint = computed(() => {
   if (listMode.value === 'materials') return materialsLoaded.value && !materials.value.length
     ? '本检查项目录下没有可用材料。' : '从材料列表选择要查看的文件。'
   if (evidenceLoaded.value && !rows.value.length) return '该检查项没有保存字段与原文。'
-  return '从材料列表选择证据，查看原件、正文或摘录。'
+  return '请在材料列表中选择证据，查看原文件、排版后的正文或原文摘录。'
 })
 
 function close() {
@@ -652,7 +656,7 @@ async function autoSelectFirstNative(token) {
     return
   }
   if (!materialsLoaded.value && !materialsLoading.value) {
-    autoNote.value = '审核证据没有可原生预览的材料，正在检查本检查项全部材料…'
+    autoNote.value = '审核证据中没有可预览的原文件，正在查找其他材料…'
   }
   const result = await loadMaterials(token)
   if (!isCurrentOpen(token)) return
@@ -664,7 +668,7 @@ async function autoSelectFirstNative(token) {
   if (!material) {
     if (!rows.value.some(markdownAvailable) && materials.value.length) listMode.value = 'materials'
     autoNote.value = rows.value.some(markdownAvailable) || materials.value.some(markdownAvailable)
-      ? '没有可原生预览的材料，可手动选择 md 格式展示。'
+      ? '无法预览原文件。请在材料栏点击「渲染 Markdown」阅读正文。'
       : '本检查项暂无可预览的材料。'
     return
   }

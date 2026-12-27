@@ -2,6 +2,32 @@ import { checkText } from './contrast.mjs'
 import assert from 'node:assert/strict'
 import { buildSystems, button, json, mockWorkspace, openSystem, saveScreen } from './review-fixture.mjs'
 
+async function checkMetrics(page, output, mode, values) {
+  const metrics = page.locator('dl[aria-label="审核指标"]')
+  const viewport = page.viewportSize()
+  for (const [width, fontSize] of [[1440, 16], [320, 20]]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.evaluate(size => { document.documentElement.style.fontSize = size + 'px' }, fontSize)
+    const result = await metrics.evaluate(dl => {
+      const cells = [...dl.querySelectorAll('dd')]
+      const styles = selector => new Set([...dl.querySelectorAll(selector)].map(el => {
+        const css = getComputedStyle(el)
+        return [css.fontSize, css.fontWeight, css.lineHeight].join('/')
+      })).size
+      return {
+        values: cells.map(el => el.textContent.replace(/\s/g, '')),
+        rows: new Set(cells.map(el => el.offsetTop)).size,
+        labels: styles('dt'), numbers: styles('dd, dd span'), units: styles('small'),
+        overflow: [dl, ...cells].some(el => el.scrollWidth > el.clientWidth + 1),
+      }
+    })
+    assert.deepEqual(result, { values, rows: width === 320 ? 2 : 1, labels: 1, numbers: 1, units: 1, overflow: false })
+    await saveScreen(page, output, 'header-' + mode + '-' + width)
+  }
+  await page.evaluate(() => document.documentElement.style.removeProperty('font-size'))
+  await page.setViewportSize(viewport)
+}
+
 export default async function reportReading(page, prefix, output) {
   const systems = buildSystems()
   const system = systems[0]
@@ -11,6 +37,8 @@ export default async function reportReading(page, prefix, output) {
     { id: 91, run_no: 2, review_domain: 'S', domain_run_no: 1, review_type: 'recheck', status: 'failed' },
     { id: 81, run_no: 1, review_domain: 'B', domain_run_no: 1, review_type: 'force_pass', status: 'passed' },
   ].map(run => ({ ...run, system_id: 1, average_score: 84, total: 45, failed: 1, passed: 44, created_at: '2026-12-12T10:02:00Z' }))
+  runs[1].average_score = 0
+  runs[2].average_score = null
   const reason = '默认策略中没有拒绝未授权访问。补充核查控制策略。'
   const checks = Array.from({ length: 105 }, (_, i) => ({
     id: 1000 + i, review_item_id: 1000 + i, item_name: '核对测试项' + (i + 1), run_id: 101, run_no: 3, review_domain: 'B',
@@ -27,7 +55,7 @@ export default async function reportReading(page, prefix, output) {
     const { path, params } = call
     if (path === '/api/systems/1/runs') await json(route, { runs })
     else if (path === '/api/systems/1/review-summary') {
-      await json(route, { system_id: 1, domains: runs.slice(0, 2), status: 'failed', total: 105, average_score: 85 })
+      await json(route, { system_id: 1, domains: runs.slice(0, 2), status: 'failed', total: 105, passed: 103, failed: 2, coverage_rate: 0.6, average_score: 85 })
     } else if (path === '/api/systems/1/review-items') {
       const matching = checks.filter(item => !params.has('status') || params.get('status') === item.review_status)
       const offset = Number(params.get('offset'))
@@ -44,7 +72,7 @@ export default async function reportReading(page, prefix, output) {
       const run = runs.find(r => r.id === Number(path.split('/').pop()))
       if (!run) return false
       await json(route, { run, system, report: {
-        summary: { passed: 44, failed: 1, total: 45, average_score: 84, warning_count: 1 },
+        summary: { passed: 44, failed: 1, total: 45, average_score: run.average_score, warning_count: 1 },
         check_results: checks.slice(0, 45).map(item => ({ ...item, run_id: run.id, run_no: run.run_no })),
         ...(run.id === 101 ? { manual_confirmation: { username: '复核甲', reason: '工单记录随材料一起核验通过。' } } : {}),
       } })
@@ -56,6 +84,7 @@ export default async function reportReading(page, prefix, output) {
   const history = page.locator('.round-card')
   await openSystem(page, system.display_name)
   await list.first().waitFor()
+  await checkMetrics(page, output, 'overall', ['85.0分', '103/2', '60%', '2个'])
   const tabs = page.getByRole('tablist', { name: '系统工作区' })
   const reportTab = tabs.getByRole('tab', { name: '审核报告' })
   assert.equal(await tabs.getAttribute('data-slot'), 'tabs-list')
@@ -63,7 +92,7 @@ export default async function reportReading(page, prefix, output) {
   await page.waitForFunction(() => document.activeElement?.textContent.includes('信息提取'))
   assert.equal(await reportTab.getAttribute('aria-selected'), 'true')
   await page.keyboard.press('End')
-  await page.waitForFunction(() => document.activeElement?.textContent.includes('交维进度'))
+  await page.waitForFunction(() => document.activeElement?.textContent.includes('交维历程'))
   await page.keyboard.press('ArrowLeft')
   await page.waitForFunction(() => document.activeElement?.textContent.includes('负责人'))
   assert.equal(await reportTab.getAttribute('aria-selected'), 'true')
@@ -98,6 +127,7 @@ export default async function reportReading(page, prefix, output) {
   await button(page, 'B 域').click()
   await page.getByRole('region', { name: '人工确认记录' }).getByText('复核甲').waitFor()
   await page.getByText('工单记录随材料一起核验通过。').waitFor()
+  await checkMetrics(page, output, 'round', ['84.0分', '44/1', '—', '人工确认通过'])
   assert.equal(await history.count(), 2)
   assert.equal(await list.count(), 20)
   assert.equal(await history.first().getAttribute('aria-current'), 'step')
@@ -184,6 +214,8 @@ export default async function reportReading(page, prefix, output) {
   const record = page.getByRole('region', { name: '人工确认记录' })
   await record.getByText('未记录', { exact: true }).first().waitFor()
   assert.doesNotMatch(await record.innerText(), /复核甲/)
+  const headerScore = page.locator('dl[aria-label="审核指标"] dd').first()
+  assert.equal((await headerScore.textContent()).trim(), '—')
   assert.equal(await page.getByLabel('筛选检查项').inputValue(), '')
   await button(page, '回到全部域汇总').click()
   await page.getByText('核对测试项2', { exact: true }).waitFor()
@@ -197,6 +229,7 @@ export default async function reportReading(page, prefix, output) {
   await page.getByText('核对测试项1', { exact: true }).waitFor()
   assert.equal(await history.count(), 1)
   assert.equal(await record.count(), 0)
+  assert.equal((await headerScore.textContent()).replace(/\s/g, ''), '0.0分')
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
   await list.first().scrollIntoViewIfNeeded()

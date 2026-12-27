@@ -28,8 +28,8 @@ export function useMilestoneNavigation(workspace) {
       : [...state.expanded, id]
   }
 
-  function mark(id, action, domain = '') {
-    anchor = { id, action, domain }
+  function mark(action, domain = '') {
+    anchor = { action, domain }
   }
 
   function snapshot() {
@@ -57,9 +57,11 @@ export function useMilestoneNavigation(workspace) {
     if (!main) return
     const buttons = [...main.querySelectorAll('[data-progress-id]')]
       .filter(element => element.dataset.progressId === String(id) && element.getClientRects().length)
-    const exact = saved.id === id && buttons.find(element => element.dataset.action === saved.action
+    // 在详情中切换系统后，目标行来自最新浏览位置，保留原入口的动作与域。
+    const find = action => buttons.find(element => element.dataset.action === action
       && (element.dataset.domain || '') === saved.domain)
-    const target = exact || buttons.find(element => element.dataset.action === 'history')
+    const target = find(saved.action) || (saved.action === 'report' && find('cell'))
+      || buttons.find(element => element.dataset.action === 'history')
       || main.querySelector('[data-progress-search]')
     target?.focus({ preventScroll: true })
     target?.scrollIntoView({ block: 'nearest' })

@@ -55,9 +55,10 @@ export default async function tableViewport(page, prefix, output) {
   const table = main.getByRole('table')
   const toolbar = main.locator('.table-toolbar')
   let registerControls
-  for (const [name, shot] of [['系统登记簿', 'register'], ['交维总进度', 'progress'], ['负责人列表', 'contacts'], ['纳管工作量', 'workload']]) {
+  for (const [name, shot] of [['系统登记簿', 'register'], ['材料域审核', 'progress'], ['负责人列表', 'contacts'], ['纳管工作量', 'workload']]) {
     await page.setViewportSize({ width: 2280, height: 1160 })
-    await button(page, new RegExp(name)).click()
+    if (shot === 'progress') await main.getByRole('tab', { name }).click()
+    else await button(page, new RegExp(name)).click()
     await table.locator('tbody tr').first().waitFor()
     await page.mouse.move(0, 0)
     await checkFrame(table, shot !== 'workload')
@@ -70,7 +71,7 @@ export default async function tableViewport(page, prefix, output) {
       assert.equal(controls.length, 6)
       assert.equal(new Set(controls.map(box => box[1])).size, 1)
       if (shot === 'register') registerControls = controls
-      else assert.deepEqual(controls, registerControls, '登记簿和交维总进度的工具栏尺寸及位置应一致')
+      else assert.deepEqual(controls, registerControls, '登记簿和材料域审核的工具栏尺寸及位置应一致')
       const summary = (await toolbar.getByRole('status', { name: '筛选结果' }).innerText()).replace(/\s/g, '')
       assert.equal(summary, '共7个系统通过3未通过4' + (shot === 'progress' ? '最近任务处理失败1个系统' : ''))
     }

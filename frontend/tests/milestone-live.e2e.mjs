@@ -42,10 +42,10 @@ export default async function live(page) {
     }
     return true
   } })
-  await button(page, /交维总进度/).click()
+  await button(page, /材料域审核/).click()
   const main = page.locator('#workspace')
-  await button(main.locator('[data-progress-row="1"]'), '查看历史').click()
-  const panel = main.getByRole('region', { name: '系统交维进度' })
+  await button(main.locator('[data-progress-row="1"]'), '查看历程').click()
+  const panel = main.getByRole('region', { name: '系统交维历程' })
   const summary = panel.getByRole('list', { name: '各域最新有效审核' })
   await panel.locator('[data-event="task:31"]').waitFor()
   await summary.getByText('第 4 轮').waitFor()

@@ -57,7 +57,7 @@ export default async function milestoneTarget(page, prefix, output) {
   const main = page.locator('#workspace')
   const target = main.locator('[data-check-item-id="851"]')
   const filter = main.getByRole('textbox', { name: '筛选检查项' })
-  const progress = main.getByRole('tab', { name: '交维进度', exact: true })
+  const progress = main.getByRole('tab', { name: '交维历程', exact: true })
   async function openCheck(run, reason) {
     const card = main.locator('[data-event="run:' + run + '"]')
     await button(card, '展开检查项').click()
@@ -76,14 +76,14 @@ export default async function milestoneTarget(page, prefix, output) {
     }))
   }
 
-  await button(page, /交维总进度/).click()
+  await button(page, /材料域审核/).click()
   await main.getByRole('combobox', { name: '适用材料域' }).selectOption('S')
-  await button(main.locator('[data-progress-row="1"]'), '查看历史').click()
+  await button(main.locator('[data-progress-row="1"]'), '查看历程').click()
   await openCheck(81, '乙项缺失')
   await expectTarget()
   await saveScreen(page, output, 'milestone-target')
   await page.goBack()
-  await main.getByRole('table', { name: '交维总进度' }).waitFor()
+  await main.getByRole('table', { name: '材料域审核' }).waitFor()
   assert.equal(await main.getByRole('combobox', { name: '适用材料域' }).inputValue(), 'S')
   await page.setViewportSize({ width: 375, height: 900 })
   await page.goForward()

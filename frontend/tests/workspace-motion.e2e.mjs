@@ -27,7 +27,7 @@ export default async function workspaceMotion(page, prefix, output) {
         const target = effect.target
         const frames = effect.getKeyframes()
         if (!frames.some(frame => frame.opacity !== undefined)) continue
-        const type = target.matches('[data-system-panel]') ? 'tab'
+        const type = target.matches('[data-system-panel], [data-register-panel]') ? 'tab'
           : target.matches('.overlay-enter') ? 'dialog'
             : target.matches('#workspace > div > div') ? 'page' : 'other'
         window.fades.push({
@@ -51,6 +51,13 @@ export default async function workspaceMotion(page, prefix, output) {
   await expectFades('page')
   await button(nav, /系统登记簿/).click()
   await expectFades()
+  const register = page.getByRole('tablist', { name: '登记簿视图' })
+  await register.getByRole('tab', { name: '材料域审核' }).click()
+  await page.getByRole('table', { name: '材料域审核' }).waitFor()
+  await expectFades('tab')
+  await register.getByRole('tab', { name: '系统列表' }).click()
+  await page.getByRole('table', { name: '系统登记簿' }).waitFor()
+  await expectFades('tab')
   await page.locator('tbody .system-name:visible').first().click()
   await trigger.waitFor()
   await expectFades('page')
