@@ -426,6 +426,9 @@
       </main>
     </div>
 
+    <MaterialNotice v-if="submittedMaterials && !interactionPaused" standalone active
+      :model-value="true" :issues="submittedMaterials.material_preflight.issues" :context="submittedMaterials.source_file_name"
+      @update:model-value="submittedMaterials = null" @tasks="handleNav('tasks')" />
     <UploadChecklistModal
       v-model="uploadChecklistOpen"
       :domain="uploadChecklistDomain"
@@ -575,6 +578,7 @@ import {
   Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
   ListTodo, Users, SquareTerminal, CircleAlert, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Calculator, Settings, FileWarning, LoaderCircle,
 } from 'lucide-vue-next'
+import MaterialNotice from './components/tasks/MaterialNotice.vue'
 import SideNav from './components/layout/SideNav.vue'
 import ViewLoadState from './components/layout/ViewLoadState.vue'
 import TopBar from './components/layout/TopBar.vue'
@@ -784,6 +788,7 @@ const fieldsItem = ref(null)
 const toast = ref(null)
 let toastTimer = null
 let workbenchUnmounted = false
+const submittedMaterials = ref(null)
 
 const {
   uploadOpen, uploadChecklistOpen, uploadChecklistDomain, uploadChecklistAction, uploadChecklistSourceDomain,
@@ -799,6 +804,7 @@ const {
   systems, runs, selectedSystem, systemId, systemsError, loadSystems, loadRuns, selectSystemOnly,
   registerReviewTask, refreshTaskLists, handleTaskTerminal, notify: showToast,
   clearToast: () => { toast.value = null }, showTasks: () => handleNav('tasks'),
+  showMaterialNotice: task => { submittedMaterials.value = task },
 })
 
 function showToast({ title, message, tone = 'ok', icon = tone === 'bad' ? CircleX : tone === 'warn' ? CircleAlert : CircleCheck, action = null }) {

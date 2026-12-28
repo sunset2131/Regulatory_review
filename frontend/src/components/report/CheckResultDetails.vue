@@ -1,5 +1,6 @@
 <template>
   <div class="result-details grid min-w-0 grid-cols-1 gap-3 border-t border-border bg-[color:var(--color-canvas)] px-3.5 py-3 text-sm [overflow-wrap:anywhere] sm:px-4">
+    <p v-if="item.host_check_skipped" class="text-sm text-muted-foreground">审核此项时缺少可信主机清单，未进行关联核对。</p>
     <WorkbookReview
       v-if="workbookGroups.length || item.workbook_validation?.rules_version"
       :groups="workbookGroups"

@@ -60,8 +60,8 @@ export default async function milestoneTarget(page, prefix, output) {
   const progress = main.getByRole('tab', { name: '交维历程', exact: true })
   async function openCheck(run, reason) {
     const card = main.locator('[data-event="run:' + run + '"]')
-    await button(card, '展开检查项').click()
-    await card.locator('li').filter({ hasText: reason }).getByRole('button').press('Enter')
+    await button(card, '查看检查项').click()
+    await page.getByRole('dialog', { name: '检查项明细' }).locator('li').filter({ hasText: reason }).getByRole('button').press('Enter')
     await main.getByRole('tab', { name: '审核报告', selected: true }).waitFor()
   }
   async function expectTarget() {

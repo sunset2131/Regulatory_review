@@ -12,7 +12,7 @@
           class="min-w-0 rounded-md px-3 py-2 [overflow-wrap:anywhere] hover:bg-muted focus-within:bg-muted"
         >
           <Button
-            variant="ghost" size="sm" class="max-w-full whitespace-normal px-0 text-left"
+            variant="ghost" size="sm" class="h-auto min-h-8 max-w-full whitespace-normal px-0 text-left max-sm:min-h-11"
             :title="'在报告中查看' + item.item_name" @click="$emit('select', item)"
           >
             <span class="min-w-0 font-medium text-accent-foreground">{{ item.item_name }}</span>

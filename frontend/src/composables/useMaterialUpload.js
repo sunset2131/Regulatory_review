@@ -9,7 +9,7 @@ import { createUploadMemory, uploadIntent } from '../lib/uploadSession'
 // 上传及恢复随账号对应的工作区一起卸载。卸载只停止本页请求，绝不自动删除服务端会话。
 export function useMaterialUpload({
   username, systems, runs, selectedSystem, systemId, systemsError, loadSystems, loadRuns, selectSystemOnly,
-  registerReviewTask, refreshTaskLists, handleTaskTerminal, notify, clearToast, showTasks,
+  registerReviewTask, refreshTaskLists, handleTaskTerminal, notify, clearToast, showTasks, showMaterialNotice,
 }) {
   const lifetime = new AbortController()
   const { rememberUploadSession, readUploadSession, forgetUploadSession } = createUploadMemory(username)
@@ -497,7 +497,7 @@ export function useMaterialUpload({
     forgetUploadSession(attempt.id)
     uploadOpen.value = false
     await registerReviewTask(response.task)
-    showUploadQueuedToast(response.warning)
+    showUploadQueuedToast(response.warning, response.task)
   }
 
   async function putUploadContent(attempt, file) {
@@ -613,24 +613,30 @@ export function useMaterialUpload({
       : '上传状态尚未确认。请先核对上次状态，避免重复投递。'
   }
 
-  function showUploadQueuedToast(warning) {
+  function showUploadQueuedToast(warning, task, restoredLabel) {
+    const count = task?.material_preflight?.issues?.length
+    const reminder = count ? '发现 ' + count + ' 条材料提醒。' : ''
+    const action = count
+      ? { label: '查看明细', handler: () => { clearToast(); showMaterialNotice(task) } }
+      : { label: '查看任务', handler: () => { clearToast(); showTasks() } }
     if (warning?.message) {
       // 202 带 warning 不是上传失败：文件和任务都已保存，只是审核服务暂未唤醒。
       showToast({
         title: '材料已上传，审核服务稍后唤醒',
-        message: warning.message,
+        message: warning.message + reminder,
         tone: 'warn',
         icon: Clock3,
-        action: { label: '查看任务', handler: () => { clearToast(); showTasks() } },
+        action,
       })
       return
     }
+    const message = restoredLabel ? '《' + restoredLabel + '》已进入审核队列，正在跟踪进度。' : '审核在后台执行，完成后会自动提示结果。'
     showToast({
-      title: '材料已上传，审核已排队',
-      message: '审核在后台执行，完成后会自动提示结果。',
+      title: restoredLabel ? '已恢复上次上传' : '材料已上传，审核已排队',
+      message: count ? reminder + '无需确认，审核会自动继续。' : message,
       tone: 'ok',
       icon: CircleCheck,
-      action: { label: '查看任务', handler: () => { clearToast(); showTasks() } },
+      action,
     })
   }
 
@@ -731,14 +737,7 @@ export function useMaterialUpload({
     }
     if (lifetime.signal.aborted) return
     if (task?.id && await adoptUploadedTask(task)) return
-    if (restoredLabel) {
-      showToast({
-        title: '已恢复上次上传',
-        message: `《${restoredLabel}》已进入审核队列，正在跟踪进度。`,
-        tone: 'ok', icon: CircleCheck,
-        action: { label: '查看任务', handler: () => { clearToast(); showTasks() } },
-      })
-    } else showUploadQueuedToast(warning)
+    showUploadQueuedToast(warning, task, restoredLabel)
   }
 
   // 「继续预审」：同一 ZIP 入队新任务并跳过旧格式文件；确认幂等，重试返回同一任务。

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from services.material_preflight import reminder_lines
 from .report_export import get_rectification_items
 
 
@@ -113,6 +114,11 @@ def build_review_pdf(run: Any, merged_report: dict, *, progress: dict | None = N
     story = []
     story.append(_paragraph("交维材料 AI 审核报告", styles["title"]))
     story.extend(_summary_section(run, merged_report, styles, LongTable, TableStyle, colors, Spacer))
+    reminders = list(reminder_lines(merged_report))
+    if reminders:
+        story.append(_paragraph("提交时的材料提醒（不另扣分）", styles["h1"]))
+        for line in reminders:
+            story.append(_paragraph(line, styles["body"]))
     if progress:
         story.append(_paragraph("交维进度说明", styles["h1"]))
         for paragraph in str(progress.get("text") or "").split("\n\n"):

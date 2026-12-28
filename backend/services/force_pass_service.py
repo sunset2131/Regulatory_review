@@ -73,6 +73,8 @@ def force_pass_system(
     merged_report = _load_report(base_run.merged_report_json)
     raw_report = _load_report(base_run.raw_report_json) or copy.deepcopy(merged_report)
     category = category_fields(stored_review_domain(base_run.review_domain, base_run.domain))
+    merged_report.pop("material_preflight", None)
+    raw_report.pop("material_preflight", None)
     merged_report.update(category)
     raw_report.update(category)
     merged_report["force_pass"] = True

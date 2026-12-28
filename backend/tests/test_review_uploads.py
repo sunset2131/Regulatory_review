@@ -111,6 +111,20 @@ class ReviewUploadTest(unittest.TestCase):
             self.assertEqual(db.query(ReviewTask).count(), 0)
         self.assertIn(self.client.delete(second).status_code, (200, 204))
 
+    def test_advisory_zip_queues_without_confirmation_and_survives_task_lookup(self):
+        content = self._zip_bytes({"2.监控服务/说明.pdf": b"", "8.资产配置管理/标准清单.xlsx": b"corrupt"})
+        created = self.client.post("/api/review-uploads", json={**self._session_payload(len(content)), "domain": "B"})
+        url = "/api/review-uploads/" + created.json()["upload"]["id"]
+        result = self.client.put(url + "/content", content=content)
+        self.assertEqual(result.status_code, 202, result.text)
+        task = result.json()["task"]
+        self.assertEqual(task["status"], "queued")
+        notice = task["material_preflight"]
+        self.assertEqual(len(notice["issues"]), 9)
+        self.assertNotIn("资产配置管理", str(notice))
+        self.assertEqual(self.client.post(url + "/confirm").status_code, 409)
+        self.assertEqual(self.client.get(f"/api/review-tasks/{task['id']}").json()["task"]["material_preflight"], notice)
+
     def test_streamed_zip_upload_creates_task_and_reports_progress(self):
         content = self._zip_bytes()
         created = self.client.post(
@@ -179,6 +193,8 @@ class ReviewUploadTest(unittest.TestCase):
             confirmations = list(pool.map(self.client.post, [f"{url}/confirm"] * 2))
         self.assertEqual([reply.status_code for reply in confirmations], [202, 202])
         self.assertEqual(confirmations[0].json()["task"]["id"], confirmations[1].json()["task"]["id"])
+        for reply in confirmations:
+            self.assertEqual(reply.json()["task"]["material_preflight"], upload["material_preflight"])
         self.assertEqual(self.client.delete(url).status_code, 409)
         with self.Session() as db:
             self.assertEqual(db.scalar(select(func.count(ReviewTask.id))), 1)
@@ -676,6 +692,22 @@ class ReviewUploadTest(unittest.TestCase):
         response = self.client.delete(f"/api/review-uploads/{upload_id}")
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["detail"]["context"]["review_task_id"], completed.json()["task"]["id"])
+
+    def test_existing_full_without_explicit_domain_uses_registered_domain_for_reminders(self):
+        from pipeline.orchestrator import load_rules
+        system = System(system_key="existing-b", system_name="存量系统", normalized_name="存量系统", domain="B")
+        self._add_system_run(system, 1)
+        content = self._zip_bytes({"不匹配目录/说明.txt": b"test"})
+        created = self.client.post("/api/review-uploads", json={
+            "task_type": "existing_full", "system_id": system.id,
+            "file_name": "test.zip", "file_size": len(content),
+        })
+        upload_id = created.json()["upload"]["id"]
+        completed = self.client.put(f"/api/review-uploads/{upload_id}/content", content=content)
+        self.assertEqual(completed.status_code, 202)
+        issues = completed.json()["task"]["material_preflight"]["issues"]
+        self.assertEqual({issue["item_name"] for issue in issues},
+                         {rule["name"] for rule in load_rules() if "BM" in rule["domains"]})
 
     def test_disconnected_upload_allows_same_system_resubmission_without_delete(self):
         system = System(system_key="retry-upload", system_name="重传系统", normalized_name="重传系统", domain="S")

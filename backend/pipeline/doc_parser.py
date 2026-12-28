@@ -62,6 +62,13 @@ def _txt_blocks(lines, relative_path: str) -> list[dict]:
     return blocks
 
 
+def optional_filing_placeholder(source: PurePosixPath) -> bool:
+    return (source.parent.name, source.name) in {
+        ("6.安全加固服务", "6.3 定级备案材料、ICP备案材料（外网系统涉及）.txt"),
+        ("5.资产配置管理", "5.3 定级备案材料、ICP备案材料（外网系统涉及）.txt"),
+    }
+
+
 def _remote_file_bundle(file_path: str, relative_path: str, values, deadline: float, ext: str) -> dict:
     from .document_service_adapter import adapt_document_response
 
@@ -75,10 +82,7 @@ def _remote_file_bundle(file_path: str, relative_path: str, values, deadline: fl
         # The distributed BM and S templates each include an optional, empty filing placeholder.
         source = PurePosixPath(relative_path)
         if (ext == ".txt" and (exc.status, exc.code) == (422, "DOCUMENT_NO_USABLE_CONTENT")
-                and (source.parent.name, source.name) in {
-                    ("6.安全加固服务", "6.3 定级备案材料、ICP备案材料（外网系统涉及）.txt"),
-                    ("5.资产配置管理", "5.3 定级备案材料、ICP备案材料（外网系统涉及）.txt"),
-                } and os.path.getsize(file_path) == 0):
+                and optional_filing_placeholder(source) and os.path.getsize(file_path) == 0):
             return result
         if exc.file_hint is None:
             return {**result, "service_error": {"code": exc.code, "status": exc.status, "request_id": exc.request_id}}

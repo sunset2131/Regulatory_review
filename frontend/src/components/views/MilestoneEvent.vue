@@ -48,16 +48,14 @@
             <ListChecks class="size-4 text-muted-foreground" aria-hidden="true" />检查项明细
           </span>
           <Badge v-if="showFailed" variant="outline" class="num rounded-full">原始未通过 {{ failed }}</Badge>
-          <span v-if="expanded && warnings" class="text-xs text-muted-foreground">预警项计入通过</span>
-          <Badge v-else-if="warnings" variant="warn" class="num rounded-full">预警 {{ warnings }}</Badge>
+          <Badge v-if="warnings" variant="warn" class="num rounded-full">预警 {{ warnings }}</Badge>
         </div>
-        <Button variant="outline" size="sm" :aria-expanded="expanded" :aria-controls="panelId" @click="toggle">
-          {{ expanded ? '收起检查项' : '展开检查项' }}
-          <ChevronUp v-if="expanded" data-icon="inline-end" aria-hidden="true" />
-          <ChevronDown v-else data-icon="inline-end" aria-hidden="true" />
+        <Button variant="outline" size="sm" class="max-sm:min-h-11" aria-haspopup="dialog" @click="viewChecks">
+          查看检查项
         </Button>
       </div>
-      <div v-show="expanded" :id="panelId" class="border-t border-border p-3 sm:p-4">
+      <AppModal v-model="checksOpen" title="检查项明细" :subtitle="title" width="xl">
+        <p v-if="warnings" class="mb-3 text-sm text-muted-foreground">预警项计入通过</p>
         <p v-if="loading" class="muted text-sm" role="status">正在加载检查项…</p>
         <Alert v-else-if="error" variant="destructive">
           <AlertDescription>{{ error }}</AlertDescription>
@@ -67,14 +65,15 @@
           <p v-if="!groups.some(group => group.items.length)" class="muted text-sm">暂无检查项明细。</p>
           <MilestoneChecks v-else :groups="groups" @select="openCheck" />
         </template>
-      </div>
+      </AppModal>
     </CardFooter>
   </Card>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, useId } from 'vue'
-import { ChevronDown, ChevronUp, CircleAlert, ClipboardList, Clock3, FileArchive, FileText, ListChecks, ListTodo } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, nextTick } from 'vue'
+import AppModal from '../ui/AppModal.vue'
+import { CircleAlert, ClipboardList, Clock3, FileArchive, FileText, ListChecks, ListTodo } from 'lucide-vue-next'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -96,14 +95,13 @@ const props = defineProps({
   retryError: String,
 })
 const emit = defineEmits(['open-run', 'retry'])
-const panelId = useId()
 const title = computed(() => {
   const event = props.event
   const name = reviewDomainLabel(event.review_domain || event.domain)
   return name + ' · ' + (event.review_run_id ? roundLabel(event) : '处理任务')
 })
 const processing = computed(() => processingMeta(props.event.processing_status))
-const expanded = ref(false)
+const checksOpen = ref(false)
 const error = ref('')
 const loading = ref(false)
 const detail = ref(null)
@@ -113,18 +111,19 @@ const warnings = computed(() => groups.value.find(group => group.status === 'war
 // 旧报告解析失败也可能返回空数组，只有轮次元数据可以明确给出零项。
 const failedCount = computed(() => detail.value?.failed_items?.length || 0)
 const failed = computed(() => props.latestRun?.failed ?? props.historyRun?.failed ?? (failedCount.value || null))
-const showFailed = computed(() => failed.value != null
-  && (!expanded.value || !failedCount.value || failedCount.value !== failed.value))
+const showFailed = computed(() => failed.value != null)
 
-function openCheck(item) {
+async function openCheck(item) {
+  checksOpen.value = false
+  await nextTick()
   emit('open-run', { ...props.event, focusItemId: item.review_item_id, focusItemName: item.item_name })
 }
 
 let controller
 
-function toggle() {
-  expanded.value = !expanded.value
-  if (expanded.value && !detail.value && !loading.value) void load()
+function viewChecks() {
+  checksOpen.value = true
+  if (!detail.value && !loading.value) void load()
 }
 
 async function load() {

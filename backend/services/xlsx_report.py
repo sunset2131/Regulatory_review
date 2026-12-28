@@ -5,6 +5,7 @@ from copy import copy
 from io import BytesIO
 from typing import Any
 
+from services.material_preflight import reminder_lines
 from .report_export import (
     ReportExportLimitError,
     attr_or_item,
@@ -126,6 +127,7 @@ def _build_overview(sheet, run, report, palette, border, title_font, header_font
         ("材料覆盖率", _number_or_default(summary.get("coverage_rate"), 0)),
         ("覆盖项", f"{coverage_found:g} / {coverage_total:g}"),
     ]
+    rows.extend(("提交时的材料提醒（不另扣分）", line) for line in reminder_lines(report))
     for label, value in rows:
         sheet.append([safe_excel_text(label), value if isinstance(value, (int, float)) and not isinstance(value, bool) else safe_excel_text(value)])
     for cell in sheet[3]:

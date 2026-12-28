@@ -185,6 +185,7 @@ class ReviewTask(Base):
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     contacts_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     contact_notice: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    material_feedback_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     request_payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

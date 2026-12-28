@@ -75,6 +75,12 @@ def preflight_task_submission(
     _ensure_queue_capacity(db)
 
 
+def existing_review_domain(db, system_id, base_run_id):
+    base = db.get(ReviewRun, base_run_id) if base_run_id else None
+    source = base if base and base.system_id == system_id else db.get(System, system_id)
+    return stored_review_domain(source.review_domain, source.domain) if source else None
+
+
 def create_review_task(
     db: Session,
     *,
@@ -84,6 +90,7 @@ def create_review_task(
     source_file_name: str,
     source_file_path: str,
     source_file_size: int,
+    material_preflight: dict | None = None,
     request_payload: dict | None = None,
     requested_domain: str | None = None,
     previous_domain: str | None = None,
@@ -120,9 +127,7 @@ def create_review_task(
         )
         domain_was_explicit = selected_review is not None
         if task_type in {"existing_full", "recheck"} and selected_review is None:
-            system = db.get(System, system_id)
-            base = db.get(ReviewRun, base_run_id) if base_run_id else None
-            selected_review = stored_review_domain(base.review_domain, base.domain) if base and base.system_id == system_id else stored_review_domain(system.review_domain, system.domain) if system else None
+            selected_review = existing_review_domain(db, system_id, base_run_id)
         if task_type == "existing_full" and base_run_id is not None:
             system = db.get(System, system_id)
             base_run = db.get(ReviewRun, base_run_id)
@@ -179,6 +184,7 @@ def create_review_task(
         if task_type == "new_full":
             request_payload = {"contacts": contacts}
         task = ReviewTask(
+            material_feedback_json=json.dumps({"material_preflight": material_preflight}, ensure_ascii=False) if material_preflight else None,
             contacts_version=db.get(System, system_id).contacts_version if system_id is not None else None,
             task_type=task_type,
             status="queued",
@@ -262,6 +268,7 @@ def mark_task_failed(
     task_id: int,
     code: str,
     message: str,
+    *, final_findings=None,
 ) -> None:
     """Move an active task to failed in its own short transaction."""
     observed = progress_snapshot(task_id)
@@ -286,6 +293,10 @@ def mark_task_failed(
             task.last_progress_at = task.finished_at
             task.error_code = str(code or "REVIEW_PIPELINE_FAILED")[:64]
             task.error_message = _short_text(message, ERROR_MESSAGE_LIMIT)
+            if final_findings:
+                feedback = json.loads(task.material_feedback_json or "{}")
+                feedback.update(final_findings)
+                task.material_feedback_json = json.dumps(feedback, ensure_ascii=False)
             task.request_payload_json = None
             db.commit()
         except Exception:
@@ -389,7 +400,11 @@ def review_task_to_dict(
     previous_fields = category_fields(previous_review) if previous_review else {"domain": None, "system_type": None, "review_domain": None}
     run, completed, total = task_result(task, run)
     material_action = _material_action(run, task, system)
+    feedback = json.loads(task.material_feedback_json or "{}")
     return {
+        **({"material_preflight": feedback["material_preflight"]} if feedback.get("material_preflight") else {}),
+        **({"final_findings": feedback["final_findings"], "final_findings_total": feedback.get("final_findings_total")}
+           if task.status == "failed" and feedback.get("final_findings") else {}),
         "id": task.id,
         "task_type": task.task_type,
         "status": task.status,

@@ -100,6 +100,8 @@
 - Axios/XHR 使用上传进度回调 `loaded / total` 绘制进度条，100% 只表示浏览器已发送文件，仍须等待校验和入队的 `202`。服务端同时持久化 `received_bytes`，接收期间每次更新至少间隔 500 ms（约每秒最多两次），并在接收结束时刷新，减少高速上传的 SQLite 写锁竞争；查询进度也可能在入队前达到 100%，应以 `status` 判断阶段。
 - 实际字节数必须等于会话 `file_size`；超过声明大小或配置上限返回 `413 REVIEW_UPLOAD_TOO_LARGE`，接收结束后大小不足返回 `400 REVIEW_UPLOAD_SIZE_MISMATCH`。
 - 入队前校验 ZIP 格式与元数据：最多 5000 个条目，单个条目声明解压大小最多 100 MiB，合计最多 500 MiB，拒绝越界路径和加密条目。此阶段不全量解压或校验成员 CRC，材料解压、解析和 AI 审核交给 worker；通过后自动创建原有 `ReviewTask`，返回 `202`：`{"upload":{"status":"review_queued","review_task_id":42,...},"task":{"id":42,"status":"queued",...}}`。
+- 普通缺件仍返回 `202`。任务可带 `material_preflight`，包含 `scope`（`full` 或 `partial`）及 `issues[]`。每条含 `code`、`item_name`、`message`、`count`、`file_type`。只核对 ZIP 索引，清单内容由正式审核核验。单轮报告保留本次提醒。
+- 切换材料域时若目标必需清单未通过校验，原域保留。结束后的失败任务可带 `final_findings[]` 与 `final_findings_total`，只展示可确定的工作表及行列位置和修正建议。详细边界见[材料包预检与审核反馈](renovation/17-material-preflight.md)。
 - 入队成功后管理器不可用返回 `202`，附 `warning: {"code":"REVIEW_TASK_MANAGER_UNAVAILABLE","message":"..."}`；唤醒失败同样返回 `202`，警告码为 `REVIEW_TASK_MANAGER_WAKE_FAILED`。文件和任务已保存，继续查询任务，不重复上传，也不将会话改成失败。
 - 业务处理失败返回 `4xx/5xx` 的 `detail.code`、`detail.message`，可查询 `failed`、`error_code` 和 `error_message`；取消后的内容请求也可能返回状态冲突，应读取会话状态。客户端断开会记录 `UPLOAD_CLIENT_DISCONNECTED` 并清理临时文件；准入拒绝发生在进入会话处理前，可查询会话状态后再决定重试。
 

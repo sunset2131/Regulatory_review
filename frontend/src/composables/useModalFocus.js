@@ -89,7 +89,8 @@ export function useModalFocus(panel, isOpen, requestClose, returnTo) {
       closeHandlers.delete(panel.value)
       nextTick(() => {
         if (closingOpener === opener) closingOpener = null
-        if (isOpen()) return
+        // 条件卸载时旧的 open 属性可能仍为 true，不能让页面一直处于 inert。
+        if (isOpen() && panel.value?.isConnected) return
         const top = topDialog()
         syncBlockedSurfaces(top)
         if (top?.contains(document.activeElement)) return

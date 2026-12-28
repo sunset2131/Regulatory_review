@@ -26,6 +26,7 @@ from services.recheck_service import RecheckNotFoundError, RecheckStateError, ge
 from services.review_task_service import (
     ReviewTaskError,
     create_review_task,
+    existing_review_domain,
     get_review_task,
     list_review_tasks,
     mark_task_failed,
@@ -145,13 +146,16 @@ async def receive_review_upload(upload_id: str, request: Request):
         received = await _stream_upload(request, upload, temp_path)
         await run_in_threadpool(_set_validating, upload_id, received)
         logger.info("上传接收完成，开始 ZIP 校验: upload_id=%s bytes=%s", upload_id, received)
-        preflight = await run_in_threadpool(validate_zip_file, temp_path, upload.file_size)
+        preflight = await run_in_threadpool(
+            _inspect_upload, temp_path, upload.file_size, upload.task_type, upload.system_id,
+            upload.base_run_id, upload.requested_review_domain or upload.requested_domain,
+        )
         await run_in_threadpool(os.replace, temp_path, final_path)
         relative_path = final_path.relative_to(UPLOAD_DIR).as_posix()
         if preflight.legacy_office_files:
             pending_upload = await run_in_threadpool(_stage_upload_confirmation, upload_id, relative_path, received, preflight)
         else:
-            task = await run_in_threadpool(_queue_upload, upload_id, relative_path, received)
+            task = await run_in_threadpool(_queue_upload, upload_id, relative_path, received, material_preflight=preflight.material_preflight)
     except UploadLimitExceeded:
         await run_in_threadpool(_fail_upload, upload_id, "REVIEW_UPLOAD_TOO_LARGE", "上传文件超过大小限制。")
         await run_in_threadpool(_unlink_if_exists, temp_path)
@@ -381,7 +385,9 @@ async def _submit_task(
     try:
         size = await run_in_threadpool(_copy_upload, file.file, temp_path)
         # Preserve the legacy job result for archives the ZIP reader cannot open.
-        preflight = await run_in_threadpool(validate_zip_file, temp_path, size, require_zip=False)
+        preflight = await run_in_threadpool(
+            _inspect_upload, temp_path, size, task_type, system_id, base_run_id, requested_domain, require_zip=False,
+        )
         if preflight.legacy_office_files:
             raise ReviewUploadError(
                 409, "REVIEW_UPLOAD_CONFIRMATION_REQUIRED",
@@ -403,6 +409,7 @@ async def _submit_task(
             material_domain_action,
             source_review_domain,
             source_base_run_id,
+            preflight.material_preflight,
         )
     except ReviewUploadError as exc:
         await run_in_threadpool(_unlink_if_exists, temp_path)
@@ -492,14 +499,37 @@ def _fail_finalized_upload(upload_id: str, temp_path: Path, final_path: Path, co
             _unlink_if_exists(final_path)
 
 
+def _inspect_upload(path, size, task_type, system_id, base_run_id, domain, *, require_zip=True):
+    targets = None
+    if task_type == "existing_full" and not domain:
+        try:
+            with SessionLocal() as db:
+                domain = existing_review_domain(db, system_id, base_run_id)
+        except Exception:
+            logger.warning("无法确定已有系统的审核域，跳过材料提醒")
+        if not domain:
+            targets = set()
+    if task_type == "recheck":
+        try:
+            with SessionLocal() as db:
+                basis = get_recheck_basis(db, system_id, base_run_id, domain)
+                targets = set(basis["failed_item_names"])
+                domain = basis["previous_report"]["review_domain"]
+        except Exception:
+            # A stale or unavailable basis must not trigger full-package warnings.
+            logger.warning("无法确定复审范围，跳过材料提醒")
+            targets = set()
+    return validate_zip_file(path, size, require_zip=require_zip, review_domain=domain, targets=targets)
+
+
 def _stage_upload_confirmation(upload_id: str, relative_path: str, received: int, preflight: UploadPreflight) -> dict:
     with SessionLocal() as db:
         return stage_upload_confirmation(db, upload_id, relative_path, received, preflight)
 
 
-def _queue_upload(upload_id: str, relative_path: str | None = None, received: int | None = None, *, confirmed: bool = False):
+def _queue_upload(upload_id: str, relative_path: str | None = None, received: int | None = None, *, confirmed: bool = False, material_preflight=None):
     with SessionLocal() as db:
-        return queue_review_task(db, upload_id, relative_path, received, confirmed=confirmed)
+        return queue_review_task(db, upload_id, relative_path, received, confirmed=confirmed, material_preflight=material_preflight)
 
 
 def _cancel_upload(upload_id: str):
@@ -596,10 +626,12 @@ def _create_task(
     material_domain_action: str | None = None,
     source_review_domain: str | None = None,
     source_base_run_id: int | None = None,
+    material_preflight=None,
 ):
     with SessionLocal() as db:
         return create_review_task(
             db,
+            material_preflight=material_preflight,
             task_type=task_type,
             system_id=system_id,
             base_run_id=base_run_id,

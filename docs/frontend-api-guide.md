@@ -289,6 +289,8 @@ async function uploadWithAxios(uploadId: string, file: File, onProgress: (percen
 
 收到 `202` 后用 `task.id` 轮询。已入队后的 `REVIEW_TASK_MANAGER_UNAVAILABLE` 和 `REVIEW_TASK_MANAGER_WAKE_FAILED` 是任务唤醒警告，调用方可以继续轮询。上传失败时优先展示 `detail.message`。常见错误包括 `400 REVIEW_UPLOAD_SIZE_MISMATCH`、`400 REVIEW_UPLOAD_ARCHIVE_INVALID`、同一系统已有活动任务或基准过期的 `409`、超出大小限制的 `413`，以及上传槽或审核队列繁忙的 `429`。
 
+收到 `202` 后照常跟踪任务。`task.material_preflight?.issues` 有内容时，按数组长度提示条数，通过「查看明细」弹窗查看，无需再次确认。若有任务唤醒警告，优先显示警告。正式审核结束后，从本轮报告查看工作表问题。切域失败且任务携带 `final_findings` 时单独展示「目标域清单核对」，总数可能大于返回的明细数。
+
 收到 `200` 和 `upload.status=awaiting_confirmation` 时，列出 `upload.legacy_office_files` 中 ZIP 内的相对路径。用户选择继续时调用 `POST /api/review-uploads/{upload_id}/confirm`，无需请求体。确认成功或重试已确认会话返回 `202` 和同一个任务。若 `upload.can_continue=false`，只提供「修改后重新上传」。若确认遇到 `429`，清单和 ZIP 仍可继续使用。旧版单请求上传遇到旧格式文件时返回 `409 REVIEW_UPLOAD_CONFIRMATION_REQUIRED`，清单在 `detail.context.legacy_office_files`。
 
 取消时先 DELETE，服务器返回 `200` 和 `status: cancelled` 后再 abort 控制器并显示取消成功。可取消 `created`、`uploading`、`validating`、`awaiting_confirmation`，以及 `failed` 且错误码为 `UPLOAD_CLIENT_DISCONNECTED` 的会话，重复取消幂等。其他失败状态和已入队会话返回 `409`。已入队时查询会话和任务并恢复轮询。
@@ -394,6 +396,14 @@ async function submitRecheck(systemId: number, file: File) {
 
 ```ts
 type ReviewTask = {
+  material_preflight?: {
+    scope: "full" | "partial";
+    issues: Array<{ code: string; item_name: string; message: string; count: number; file_type: string | null }>;
+  };
+  final_findings?: Array<{
+    item_name: string; message: string; sheet: string | null; row_number: number | null; cell: string | null;
+  }>;
+  final_findings_total?: number;
   id: number;
   task_type: "new_full" | "existing_full" | "recheck";
   status: "queued" | "running" | "succeeded" | "failed";

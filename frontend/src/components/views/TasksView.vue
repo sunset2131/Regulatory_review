@@ -20,7 +20,7 @@
         <EmptyState :icon="ListChecks" title="没有进行中的任务" hint="提交材料后会在这里看到排队与审核进度。" />
       </div>
       <ul v-else aria-label="进行中的任务">
-        <Item v-for="task in activeRows" :key="task.id" as="li" :data-task-id="task.id" class="items-start rounded-none border-0 border-b border-border p-4 last:border-0">
+        <Item v-for="task in activeRows" :key="task.id" as="li" :data-task-id="task.id" class="items-start gap-y-2 rounded-none border-0 border-b border-border p-4 last:border-0">
           <ItemContent class="min-w-0 basis-60 gap-2">
             <div class="flex flex-wrap items-center gap-2">
               <span class="break-all font-semibold">{{ task.system_display_name || task.requested_system_name || taskTargetText(task) }}</span>
@@ -31,16 +31,6 @@
               {{ taskTypeText(task.task_type) }} · 任务 #{{ task.id }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template>
               <template v-if="task.source_file_name"> · {{ task.source_file_name }}</template>
             </p>
-            <div v-if="task.progress?.parts.length" class="flex flex-wrap gap-x-6 gap-y-2">
-              <div v-for="part in task.progress.parts" :key="part.label" class="w-full min-w-0 sm:max-w-xs">
-                <div class="mb-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>{{ part.label }}</span>
-                  <span class="num">{{ part.completed }} / {{ part.total }}</span>
-                </div>
-                <Progress :aria-label="part.label + '进度'" :max="part.total" :model-value="part.completed" />
-              </div>
-            </div>
-            <p v-if="task.progress?.currentFile" class="break-all text-xs text-muted-foreground">正在处理 {{ task.progress.currentFile }}</p>
           </ItemContent>
           <span
             v-if="task.progress?.heartbeatAgo"
@@ -50,6 +40,17 @@
           >
             心跳 {{ task.progress.heartbeatAgo }}{{ task.progress.heartbeatStale ? '（可能已停滞）' : '' }}
           </span>
+          <div v-if="task.progress?.parts.length" class="flex w-full flex-wrap gap-x-6 gap-y-2">
+            <div v-for="part in task.progress.parts" :key="part.label" class="w-full min-w-0 sm:max-w-xs">
+              <div class="mb-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>{{ part.label }}</span>
+                <span class="num">{{ part.completed }} / {{ part.total }}</span>
+              </div>
+              <Progress :aria-label="part.label + '进度'" :max="part.total" :model-value="part.completed" />
+            </div>
+          </div>
+          <p v-if="task.progress?.currentFile" class="w-full break-all text-xs text-muted-foreground">正在处理 {{ task.progress.currentFile }}</p>
+          <MaterialNotice active :context="task.source_file_name" :issues="task.material_preflight?.issues" />
         </Item>
       </ul>
     </AppCard>
@@ -75,7 +76,7 @@
           :key="task.id"
           as="li"
           :data-task-id="task.id"
-          class="items-start rounded-none border-0 border-b border-border p-4 last:border-0"
+          class="items-start gap-y-2 rounded-none border-0 border-b border-border p-4 last:border-0"
         >
           <ItemContent class="min-w-0 basis-60 gap-2">
             <div class="flex flex-wrap items-center gap-2">
@@ -92,27 +93,6 @@
               <template v-if="task.run_no"> · 第 {{ task.run_no }} 轮</template>
               <template v-if="task.source_file_name"> · {{ task.source_file_name }}</template>
             </p>
-            <Alert v-if="task.contact_notice" role="status">
-              <AlertDescription>{{ task.contact_notice }}</AlertDescription>
-              <Button v-if="task.system_id" variant="link" size="sm" class="justify-self-start"
-                data-task-action="contacts" @click="$emit('view-contacts', task)">核对负责人</Button>
-            </Alert>
-            <Alert v-if="task.status === 'failed'" role="group" aria-label="处理失败原因" variant="destructive">
-              <p class="[overflow-wrap:anywhere]" :class="!expandedErrors.has(task.id) && isLongError(task.error_message) ? 'line-clamp-2' : 'whitespace-pre-wrap'">
-                {{ task.error_message || '审核失败。' }}
-              </p>
-              <div class="-ml-2 mt-1 flex flex-wrap items-center gap-1">
-                <Button v-if="isLongError(task.error_message)" size="sm" variant="link"
-                  :aria-expanded="expandedErrors.has(task.id)" @click="toggleErrorExpand(task.id)">
-                  {{ expandedErrors.has(task.id) ? '收起错误详情' : '展开完整错误' }}
-                </Button>
-                <Button variant="ghost" size="sm" @click="copyError(task)">
-                  <component :is="copiedTaskId === task.id ? Check : Copy" data-icon="inline-start" aria-hidden="true" />
-                  {{ copiedTaskId === task.id ? '已复制错误' : '复制错误' }}
-                </Button>
-                <span v-if="copyFailedId === task.id" role="status" class="text-xs">复制失败，请选中错误内容手动复制。</span>
-              </div>
-            </Alert>
           </ItemContent>
           <ItemActions v-if="task.canOpen || task.status === 'failed'" class="flex-wrap">
             <template v-if="task.canOpen">
@@ -121,6 +101,29 @@
             </template>
             <Button v-else variant="outline" size="sm" @click="$emit('resubmit', task)">重新提交</Button>
           </ItemActions>
+          <MaterialNotice :context="task.source_file_name" :issues="task.material_preflight?.issues" />
+          <MaterialNotice v-if="task.status === 'failed'" final :context="task.source_file_name" :issues="task.final_findings" :total="task.final_findings_total" />
+          <Alert v-if="task.contact_notice" role="status">
+            <AlertDescription>{{ task.contact_notice }}</AlertDescription>
+            <Button v-if="task.system_id" variant="link" size="sm" class="justify-self-start"
+              data-task-action="contacts" @click="$emit('view-contacts', task)">核对负责人</Button>
+          </Alert>
+          <Alert v-if="task.status === 'failed'" role="group" aria-label="处理失败原因" variant="destructive">
+            <p class="[overflow-wrap:anywhere]" :class="!expandedErrors.has(task.id) && isLongError(task.error_message) ? 'line-clamp-2' : 'whitespace-pre-wrap'">
+              {{ task.error_message || '审核失败。' }}
+            </p>
+            <div class="-ml-2 mt-1 flex flex-wrap items-center gap-1">
+              <Button v-if="isLongError(task.error_message)" size="sm" variant="link"
+                :aria-expanded="expandedErrors.has(task.id)" @click="toggleErrorExpand(task.id)">
+                {{ expandedErrors.has(task.id) ? '收起错误详情' : '展开完整错误' }}
+              </Button>
+              <Button variant="ghost" size="sm" @click="copyError(task)">
+                <component :is="copiedTaskId === task.id ? Check : Copy" data-icon="inline-start" aria-hidden="true" />
+                {{ copiedTaskId === task.id ? '已复制错误' : '复制错误' }}
+              </Button>
+              <span v-if="copyFailedId === task.id" role="status" class="text-xs">复制失败，请选中错误内容手动复制。</span>
+            </div>
+          </Alert>
         </Item>
       </ul>
       <div v-else-if="!recentError && !terminalError" class="p-5">
@@ -135,6 +138,7 @@
 </template>
 
 <script setup>
+import MaterialNotice from '../tasks/MaterialNotice.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'

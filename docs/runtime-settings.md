@@ -72,7 +72,7 @@ Windows 默认读取项目根目录的 `.env`。Linux Compose 将后端的 `PLAT
 
 ## 服务器升级
 
-1. 停服并备份 PostgreSQL、项目根目录 `.env` 及现有前端构建。发布文件包含最新迁移（当前为 `20261227_02`，新增负责人关联和通知版本。升级后按[负责人名单升级核对](../deploy/operations.md#负责人名单升级核对)操作。`20261227_01` 新增审核人工确认记录表，旧轮次无须补写。表中已有记录时迁移会拒绝降级，以免丢失确认依据。`20261223_01` 支持同权限管理员独立登录。`20261212_03` 移除检索缓存和台账投影队列。历史迁移中，`20261212_01` 为资产索引租约新增 `asset_indexes.lease_timeout_seconds` 列；`20261212_02` 将网页 ZIP 编码覆盖从 `document_tools` 移入 `review`，并清除已废弃的本机转换字段）。便携 Python 需要 `cryptography`，可用 `.\localinstall\runtime\python\python.exe -c "import cryptography"` 验证。Linux 容器部署的升级与首次初始化命令见 [deploy/README.md](../deploy/README.md)。
+1. 停服并备份 PostgreSQL、项目根目录 `.env` 及现有前端构建。发布文件包含最新迁移 `20261228_01`，新增任务反馈列。降级会删除该列，请先备份。`20261227_02` 新增负责人关联和通知版本。升级后按[负责人名单升级核对](../deploy/operations.md#负责人名单升级核对)操作。`20261227_01` 新增审核人工确认记录表，旧轮次无须补写。表中已有记录时迁移会拒绝降级，以免丢失确认依据。`20261223_01` 支持同权限管理员独立登录。`20261212_03` 移除检索缓存和台账投影队列。历史迁移中，`20261212_01` 为资产索引租约新增 `asset_indexes.lease_timeout_seconds` 列；`20261212_02` 将网页 ZIP 编码覆盖从 `document_tools` 移入 `review`，并清除已废弃的本机转换字段。便携 Python 需要 `cryptography`，可用 `.\localinstall\runtime\python\python.exe -c "import cryptography"` 验证。Linux 容器部署的升级与首次初始化命令见 [deploy/README.md](../deploy/README.md)。
 2. 覆盖应用文件和完整前端构建。在服务器项目根目录 `.env` 中设置安全随机生成的 32 字节 URL-safe Base64 `SETTINGS_ENCRYPTION_KEY`；也可以配置为后端进程环境变量，进程环境变量优先。该密钥在程序启动时读取，修改后必须重启后端。妥善备份并长期保留，变更密钥会导致 PostgreSQL 中已有的加密凭证无法解密。缺少密钥时页面不能保存新的 PostgreSQL 凭证覆盖。
 3. 在项目根目录执行 `.\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_database.py upgrade` 和 `check`，成功后执行 `.\project.bat --start`。
 4. 打开 `/settings`，测试现有 AI 和 SMTP。测试邮件须显式填写允许的测试收件地址。设置页面可通过内网 HTTP 或 HTTPS 访问；凭证操作仍要求管理员登录、请求来自允许的内网网段并通过同源校验。

@@ -450,7 +450,7 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
                 for problem in workbook_result["violations"]]
         decision = make_decision(rule, extracted, missing, evidence, **kwargs)
         accounts = []
-        if item.get("host_evidence") and rule["name"] == "后台账号" and workbook_result and workbook_result["status"] == "passed":
+        if rule["name"] == "后台账号" and workbook_result and workbook_result["status"] == "passed":
             sheet = validation.find_sheet(item["workbooks"]["accounts"].get("sheets", []), "os_host_account")
             if sheet:
                 accounts = [str(row["host_ip"]) for _, row in validation.inspect_table(sheet, "os_host_account", current=True)["rows"]]

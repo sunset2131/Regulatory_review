@@ -226,7 +226,7 @@ def extract_and_filter(zip_bytes: bytes) -> str:
 
         for member in members:
             # 修复中文文件名编码
-            filename = _fix_filename(member)
+            filename = _fix_filename(member).replace("\\", "/")
 
             # 过滤临时文件和系统文件
             if _should_ignore(filename.replace("\\", "/")) or (not member.is_dir() and is_legacy_office_file(filename)):
@@ -239,7 +239,7 @@ def extract_and_filter(zip_bytes: bytes) -> str:
             if os.path.commonpath([os.path.abspath(extract_dir), os.path.abspath(target_path)]) != os.path.abspath(extract_dir):
                 raise ValueError("压缩包包含越界路径")
 
-            if member.is_dir():
+            if member.is_dir() or filename.endswith("/"):
                 os.makedirs(target_path, exist_ok=True)
             else:
                 # 确保父目录存在

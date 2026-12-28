@@ -53,9 +53,11 @@ class ReviewUploadError(Exception):
 class UploadPreflight:
     legacy_office_files: list[str]
     can_continue: bool
+    material_preflight: dict | None = None
 
     def to_dict(self) -> dict:
-        return {"legacy_office_files": self.legacy_office_files, "can_continue": self.can_continue}
+        return {"legacy_office_files": self.legacy_office_files, "can_continue": self.can_continue,
+                **({"material_preflight": self.material_preflight} if self.material_preflight else {})}
 
 
 @settings_scope()
@@ -338,7 +340,7 @@ def recover_interrupted_uploads(session_factory) -> int:
 
 
 @settings_scope()
-def validate_zip_file(path: Path, expected_size: int, *, require_zip: bool = True) -> UploadPreflight:
+def validate_zip_file(path: Path, expected_size: int, *, require_zip: bool = True, review_domain=None, targets=None) -> UploadPreflight:
     try:
         actual_size = path.stat().st_size
     except OSError as exc:
@@ -347,6 +349,7 @@ def validate_zip_file(path: Path, expected_size: int, *, require_zip: bool = Tru
         raise ReviewUploadError(400, "REVIEW_UPLOAD_SIZE_MISMATCH", "实际接收大小与声明大小不一致。")
     if actual_size == 0:
         raise ReviewUploadError(400, "REVIEW_UPLOAD_EMPTY", "上传文件为空。")
+    index = []
     legacy_office_files = {}
     can_continue = False
     try:
@@ -366,19 +369,32 @@ def validate_zip_file(path: Path, expected_size: int, *, require_zip: bool = Tru
                 if member.file_size > 100 * 1024 * 1024:
                     raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "压缩包单个文件超过解压限制。")
                 total_size += member.file_size
-                if member.is_dir() or filename.endswith("/") or _should_ignore(filename):
+                entry = PurePosixPath(filename)
+                if member.is_dir() or filename.endswith("/"):
+                    index.append((entry, None))
+                    continue
+                if _should_ignore(filename):
                     continue
                 if is_legacy_office_file(filename):
                     legacy_office_files[filename] = None
-                elif member.file_size and PurePosixPath(filename).suffix.lower() in SUPPORTED_EXTS:
-                    can_continue = True
+                    index.append((entry.parent, None))
+                else:
+                    index.append((entry, member.file_size))
+                    if member.file_size and entry.suffix.lower() in SUPPORTED_EXTS:
+                        can_continue = True
             if total_size > 500 * 1024 * 1024:
                 raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "压缩包解压总大小超过限制。")
     except zipfile.BadZipFile as exc:
         if not require_zip:
             return UploadPreflight([], False)
         raise ReviewUploadError(400, "REVIEW_UPLOAD_ARCHIVE_INVALID", "上传文件不是有效的 ZIP 压缩包。") from exc
-    return UploadPreflight(sorted(legacy_office_files, key=str.casefold), can_continue)
+    reminders = None
+    try:
+        from services.material_preflight import inspect_members
+        reminders = inspect_members(index, review_domain, targets)
+    except Exception:
+        logger.exception("材料提示生成失败，继续原审核流程")
+    return UploadPreflight(sorted(legacy_office_files, key=str.casefold), can_continue, reminders)
 
 
 def stage_upload_confirmation(
@@ -406,7 +422,7 @@ def stage_upload_confirmation(
 
 @settings_scope()
 def queue_review_task(
-    db: Session, upload_id: str, source_file_path: str | None = None, actual_size: int | None = None, *, confirmed: bool = False,
+    db: Session, upload_id: str, source_file_path: str | None = None, actual_size: int | None = None, *, confirmed: bool = False, material_preflight=None,
 ) -> ReviewTask:
     if confirmed:
         expire_uploads(db)
@@ -430,6 +446,7 @@ def queue_review_task(
             if upload.status != "awaiting_confirmation":
                 raise ReviewUploadError(409, "REVIEW_UPLOAD_STATE_CONFLICT", "上传会话当前不能确认预审。", {"status": upload.status})
             preflight = json.loads(upload.preflight_json or "{}")
+            material_preflight = preflight.get("material_preflight")
             if not preflight.get("can_continue"):
                 raise ReviewUploadError(409, "REVIEW_UPLOAD_NO_REVIEWABLE_FILES", "跳过旧格式后没有可预审的文件，请修改后重新上传。")
             source_file_path = upload.temp_file_path
@@ -445,6 +462,7 @@ def queue_review_task(
             ensure_new_name(db, upload.requested_system_name, exclude_upload_id=upload.id)
         contacts = validated_task_contacts(db, upload.task_type, json.loads(upload.contacts_json or "[]"))
         task = ReviewTask(
+            material_feedback_json=json.dumps({"material_preflight": material_preflight}, ensure_ascii=False) if material_preflight else None,
             contacts_version=db.get(System, upload.system_id).contacts_version if upload.system_id is not None else None,
             task_type=upload.task_type,
             status="queued",

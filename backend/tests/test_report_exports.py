@@ -125,6 +125,15 @@ class ReviewXlsxTest(unittest.TestCase):
     def workbook(self):
         return load_workbook(BytesIO(build_review_xlsx(self.run, self.report)), data_only=False)
 
+    def test_preflight_reminders_reach_summary_and_pdf(self):
+        from services import pdf_report
+        self.report["material_preflight"] = {"issues": [{"item_name": "巡检服务", "message": "缺少目录"}]}
+        sheet = self.workbook().worksheets[0]
+        self.assertIn("巡检服务 · 缺少目录", [cell.value for cell in sheet["B"]])
+        with patch.object(pdf_report, "_paragraph", wraps=pdf_report._paragraph) as paragraph:
+            self.assertTrue(pdf_report.build_review_pdf(self.run, self.report).startswith(b"%PDF"))
+            self.assertIn("巡检服务 · 缺少目录", [call.args[0] for call in paragraph.call_args_list])
+
     def test_workbook_contains_only_the_four_human_readable_sheets(self):
         workbook = self.workbook()
 

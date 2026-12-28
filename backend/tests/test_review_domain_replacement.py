@@ -94,6 +94,32 @@ class ReplacementCases:
         with self.Session() as db:
             return db.get(ReviewTask, task_id)
 
+    def test_switch_keeps_safe_final_feedback_after_rollback(self):
+        from services.material_workbooks import TEMPLATE_VERSION
+
+        system_id, old = self.create_system()
+        report = full_report("B")
+        report["template_version"] = TEMPLATE_VERSION
+        for item in report["check_results"]:
+            if item["item_name"] == "资产配置管理":
+                item["workbook_validation"] = {
+                    "status": "failed", "violations_total": 8,
+                    "violations": [{"code": "unknown_host", "table_code": "k8s_service",
+                                    "row_number": 5, "cell": "B5", "message": "private-value"}],
+                }
+            elif item["item_name"] == "统一服务台":
+                item["workbook_validation"] = {"status": "passed"}
+        task = self.execute(self.create_task(system_id), pipeline=lambda *a, **kw: report)
+        self.assertEqual(task.error_code, "TARGET_ASSET_VALIDATION_FAILED")
+        self.assertIsNone(task.review_run_id)
+        feedback = json.loads(task.material_feedback_json)
+        self.assertEqual(feedback["final_findings_total"], 8)
+        self.assertEqual(feedback["final_findings"][0]["cell"], "B5")
+        self.assertNotIn("private-value", task.material_feedback_json)
+        with self.Session() as db:
+            self.assertIsNotNone(db.get(ReviewRun, old["M"]))
+            self.assertIsNone(db.scalar(select(ReviewRun).filter_by(system_id=system_id, review_domain="B")))
+
     def preview(self, system_id, base, source="M", target="B", status=200):
         app = FastAPI()
         app.include_router(api.router, prefix="/api")

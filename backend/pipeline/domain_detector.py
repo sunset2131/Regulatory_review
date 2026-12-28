@@ -35,6 +35,19 @@ def normalize_dirname(name: str) -> str:
     return _NUMBER_PREFIX_RE.sub("", name).strip()
 
 
+def wrapper_directory(subdirs):
+    return subdirs[0] if len(subdirs) == 1 and not _NUMBER_PREFIX_RE.match(subdirs[0]) else None
+
+
+def directory_family(subdirs, wrapper_name=""):
+    is_os = bool(re.search(r"(?:^|[_\- ])OS(?:操作系统)?(?:[_\- ]|$)", wrapper_name, re.IGNORECASE))
+    normalized_names = {normalize_dirname(name) for name in subdirs}
+    os_signatures = {"交维设备清单", "安全评估", "主机镜像配置", "高可用演练", "故障记录", "监控交接", "备份策略", "集成方案", "网络策略审核", "日志保留", "后台账号"}
+    if is_os or os_signatures & normalized_names:
+        return "OS"
+    return "BM" if normalized_names.intersection(BM_SIGNATURE_DIRS) else "S"
+
+
 def detect_domain(extract_dir: str) -> dict:
     """
     扫描解压目录，判定 BM、S 或 OS 域，获取检查项目录列表。
@@ -77,7 +90,7 @@ def detect_domain(extract_dir: str) -> dict:
     system_name = "未知系统"
     wrapper_name = ""
 
-    if len(subdirs) == 1 and not _NUMBER_PREFIX_RE.match(subdirs[0]):
+    if wrapper_directory(subdirs):
         # 包装目录模式：进入内部
         wrapper_name = subdirs[0]
         check_root = os.path.join(extract_dir, wrapper_name)
@@ -96,12 +109,7 @@ def detect_domain(extract_dir: str) -> dict:
 
     # 标准化目录名并构建检查项列表
     check_dirs = []
-    domain = "S"
-    is_os = bool(re.search(r"(?:^|[_\- ])OS(?:操作系统)?(?:[_\- ]|$)", wrapper_name, re.IGNORECASE))
-    normalized_names = {normalize_dirname(name) for name in subdirs}
-    os_signatures = {"交维设备清单", "安全评估", "主机镜像配置", "高可用演练", "故障记录", "监控交接", "备份策略", "集成方案", "网络策略审核", "日志保留", "后台账号"}
-    if is_os or os_signatures & normalized_names:
-        domain = "OS"
+    domain = directory_family(subdirs, wrapper_name)
 
     for d in sorted(subdirs):
         full_path = os.path.join(check_root, d)
@@ -111,10 +119,6 @@ def detect_domain(extract_dir: str) -> dict:
             "name": normalized,
             "path": full_path,
         })
-
-        # 检查是否为 BM 域特有目录
-        if domain != "OS" and normalized in BM_SIGNATURE_DIRS:
-            domain = "BM"
 
     logger.info(
         f"域判定: {domain}，检查项目录: "
@@ -142,7 +146,7 @@ def validate_requested_domain(extract_dir: str, requested_domain: str) -> dict:
 
     paths = []
     top_dirs = [name for name in os.listdir(extract_dir) if os.path.isdir(os.path.join(extract_dir, name))]
-    wrapper = top_dirs[0] if len(top_dirs) == 1 and not _NUMBER_PREFIX_RE.match(top_dirs[0]) else None
+    wrapper = wrapper_directory(top_dirs)
     for root, _, files in os.walk(extract_dir):
         for filename in files:
             relative = Path(root, filename).relative_to(extract_dir).as_posix()

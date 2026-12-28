@@ -73,6 +73,13 @@ def asset_decision(result):
 
 def cross_check(decision, evidence, accounts=()):
     if evidence is None:
+        if accounts:
+            decision['host_check_skipped'] = True
+            return
+        for key, entry in (decision.get("fields") or {}).items():
+            if key in IP_FIELDS | NAME_FIELDS and isinstance(entry, dict) and entry.get("found") and entry.get("source") and entry.get("evidence"):
+                decision["host_check_skipped"] = True
+                break
         return
     checks, values = {}, {}
     for key, entry in (decision.get("fields") or {}).items():

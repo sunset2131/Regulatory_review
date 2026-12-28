@@ -37,6 +37,8 @@
       </Card>
     </div>
 
+    <MaterialNotice :key="run?.id" report :context="report?.system_name" :issues="report?.material_preflight?.issues" @locate="locateCheckItem" />
+
     <div class="grid min-w-0 grid-cols-1 gap-4 2xl:grid-cols-[minmax(0,1fr)_320px]">
       <AppCard body-class="p-0">
         <template #header>
@@ -141,6 +143,7 @@
 </template>
 
 <script setup>
+import MaterialNotice from '../tasks/MaterialNotice.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'

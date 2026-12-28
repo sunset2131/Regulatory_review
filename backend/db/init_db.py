@@ -206,6 +206,8 @@ def _migrate_upload_fields() -> None:
             for name in ("requested_system_name", "requested_normalized_name"):
                 if name not in columns:
                     connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" VARCHAR(255)')
+            if table == "review_tasks" and "material_feedback_json" not in columns:
+                connection.exec_driver_sql("ALTER TABLE review_tasks ADD COLUMN material_feedback_json TEXT")
             if table == "review_uploads" and "preflight_json" not in columns:
                 connection.exec_driver_sql("ALTER TABLE review_uploads ADD COLUMN preflight_json TEXT")
 

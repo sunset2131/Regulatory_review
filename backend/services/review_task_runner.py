@@ -47,6 +47,7 @@ from services.review_domain_lock import lock_domain
 from services.review_scope import validate_full_report
 from services.review_domain_replacement import cleanup_source_files, remove_source_domain
 from services.material_workbooks import TEMPLATE_VERSION
+from services.material_preflight import switch_findings
 from pipeline.workbook_review import MANDATORY_TABLES
 
 
@@ -63,6 +64,7 @@ class TaskInput:
     source_file_size: int
     source_path: Path
     request_payload: dict
+    material_preflight: dict | None = None
     requested_domain: str | None = None
     previous_domain: str | None = None
     requested_review_domain: str | None = None
@@ -74,7 +76,8 @@ class TaskInput:
 
 
 class ReviewTaskRunError(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, findings=None):
+        self.findings = findings
         super().__init__(message)
         self.code = code
         self.message = message
@@ -103,7 +106,7 @@ def run_review_task(
         return
     except ReviewTaskRunError as exc:
         logger.exception("审核任务失败: task_id=%s code=%s", task_id, exc.code)
-        mark_task_failed(session_factory, task_id, exc.code, exc.message)
+        mark_task_failed(session_factory, task_id, exc.code, exc.message, final_findings=exc.findings)
         return
     except Exception:
         logger.exception("审核任务发生未分类异常: task_id=%s", task_id)
@@ -159,6 +162,7 @@ def _load_task_input(
 
         source_path = _resolve_source_path(task.source_file_path)
         return TaskInput(
+            material_preflight=json.loads(task.material_feedback_json or "{}").get("material_preflight"),
             id=task.id,
             task_type=task.task_type,
             system_id=task.system_id,
@@ -299,6 +303,10 @@ def _persist_result(
     result: dict,
 ) -> tuple[int, int, int]:
     try:
+        if task_input.material_preflight:
+            for key in ("report", "raw_report", "merged_report"):
+                if key in result:
+                    result[key]["material_preflight"] = task_input.material_preflight
         prepared, raw_json, targets_json, baseline, extractions = _prepare_result(session_factory, task_input, result)
     except ReviewTaskRunError:
         raise
@@ -406,7 +414,10 @@ def _persist_result(
                 if current_template:
                     checks = [item for item in prepared.report.get("check_results", ()) if item.get("workbook_validation")]
                     if len(checks) != 2 or any(item["workbook_validation"]["status"] != "passed" for item in checks):
-                        raise ReviewTaskRunError("TARGET_ASSET_VALIDATION_FAILED", "目标域必需清单未通过校验，原域已保留。")
+                        raise ReviewTaskRunError(
+                            "TARGET_ASSET_VALIDATION_FAILED", "目标域必需清单未通过校验，原域已保留。",
+                            findings=switch_findings(prepared.report, run.review_domain),
+                        )
                 if prepared.report.get("asset_review_version"):
                     expected = {"devices", "accounts"} if run.review_domain == "S-OS" else {"assets", "interfaces"}
                     ready = {row.workbook_type for row in extractions if isinstance(row, WorkbookExtraction)

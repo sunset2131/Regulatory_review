@@ -144,6 +144,7 @@ class ReviewTaskTest(unittest.TestCase):
             tid = create_review_task(
                 db, task_type="recheck", system_id=base.system_id, base_run_id=base.review_run_id,
                 source_file_name="subset.zip", source_file_path=self._source_file("subset.zip"),
+                material_preflight={"scope": "partial", "issues": [{"item_name": "检查项1"}]},
                 source_file_size=3,
             ).id
 
@@ -161,6 +162,8 @@ class ReviewTaskTest(unittest.TestCase):
             for item in (get_review_task(db, tid), run_to_dict(run), get_review_run_raw(db, run.id)):
                 self.assertEqual((item["completed_item_count"], item["expected_item_count"]), (1, 10))
             self.assertEqual(len(json.loads(run.target_item_names_json)), 2)
+            for value in [run.raw_report_json, run.merged_report_json]:
+                self.assertEqual(json.loads(value)["material_preflight"], get_review_task(db, tid)["material_preflight"])
             task.completed_items, task.total_items, run.summary_cache_json = 0, 1, "{}"
             self.assertEqual(get_review_task(db, tid)["completed_items"], 0)
             task.completed_items, task.total_items = None, None

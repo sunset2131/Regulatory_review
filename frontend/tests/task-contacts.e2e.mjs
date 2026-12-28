@@ -21,6 +21,12 @@ export default async function taskContacts(page, prefix, output) {
   const main = page.locator('#workspace')
   const row = main.locator('[data-task-id="31"]')
   await row.getByText(message, { exact: true }).waitFor()
+  const notice = row.locator('[data-slot="alert"]').filter({ hasText: message })
+  assert.ok(await notice.evaluate(el => {
+    const task = el.closest('[data-task-id]')
+    const style = getComputedStyle(task)
+    return Math.abs(task.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - el.getBoundingClientRect().width) < 2
+  }))
   await saveScreen(page, output, 'task-contacts')
   await page.setViewportSize({ width: 375, height: 812 })
   const action = button(row, '核对负责人')

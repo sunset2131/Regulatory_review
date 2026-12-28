@@ -83,6 +83,26 @@ class AlignmentTests(unittest.TestCase):
         self.assertTrue(assets["pass"])
         self.assertEqual(assets["score"], 90)
 
+    def test_bad_workbook_does_not_cancel_monitoring_or_provide_host_evidence(self):
+        for content in (b"corrupt", workbook({"system_profile": [{"system_name": "测试"}]})):
+            data = BytesIO()
+            with ZipFile(data, "w") as archive:
+                archive.writestr(TEMPLATES["B"]["assets"], content)
+                archive.writestr("2.监控服务/核对.txt", "合成证据")
+            fields = {"主机接入": {"found": True, "source": "核对.txt", "evidence": "合成证据", "value": "192.0.2.1"}}
+            with (patch.object(orchestrator, "build_material_index", return_value=None),
+                  patch.object(orchestrator, "_fallback_documents", return_value=[]),
+                  patch.object(orchestrator, "extract_fields", return_value=fields) as extractor,
+                  patch("pipeline.ai_decision._request_ai_score", side_effect=RuntimeError)):
+                report = orchestrator.run(data.getvalue(), ["资产配置管理", "监控服务"], "B")
+            monitoring, assets = report["check_results"]
+            self.assertEqual(extractor.call_count, 1)
+            self.assertNotIn("asset_cross_check", monitoring)
+            self.assertTrue(monitoring["host_check_skipped"])
+            self.assertTrue(assets["workbook_validation"]["violations"])
+            self.assertFalse(assets["pass"])
+            self.assertLessEqual(assets["score"], 79)
+
     def test_unsupported_raw_alias_has_explicit_repair_location(self):
         data = inventory()
         data["system_profile"][0]["business_domain"] = "大数据(BI)"
