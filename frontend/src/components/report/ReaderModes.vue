@@ -25,7 +25,7 @@ const props = defineProps({
 const emit = defineEmits(['choose'])
 const modes = computed(() => [
   { key: 'native', label: '预览原文件', hint: '按原文件的版式查看，方便核对图表和签章' },
-  { key: 'markdown', label: '渲染 Markdown', hint: '将提取的正文重新排版，方便阅读和搜索' },
+  { key: 'markdown', label: '渲染 Markdown', hint: '重新排版图文和工作表，方便阅读和搜索' },
   { key: 'comparison', label: '对比两轮', hint: '对照本轮和复审基准轮次，查看正文有哪些改动' },
 ].filter(option => props[option.key]))
 </script>

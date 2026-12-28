@@ -141,19 +141,20 @@
     <ContactFormModal v-model="modalOpen" :contact="editing" @saved="saved" @refresh="reloadAndFocus()" />
     <LegacyContactsModal v-model="preview" @open-system="openSystem" />
     <AppModal :model-value="!!action" width="md" :title="actionTitle" @update:model-value="closeAction">
-      <div v-if="target" class="space-y-3 text-sm">
-        <p class="break-all font-medium">{{ target.name }} · {{ target.email }}</p>
+      <div v-if="target" class="flex flex-col gap-4 text-sm">
+        <Item variant="muted" class="gap-3">
+          <IconChip :icon="BookUser" />
+          <ItemContent class="min-w-0">
+            <span class="font-semibold [overflow-wrap:anywhere]">{{ target.name }}</span>
+            <span class="text-xs text-muted-foreground [overflow-wrap:anywhere]">{{ target.email }}</span>
+          </ItemContent>
+          <Badge v-if="action !== 'delete' || blocked" variant="info">关联 {{ target.systems?.length || 0 }} 个系统</Badge>
+        </Item>
         <p v-if="action === 'delete'">{{ blocked ? '请先在以下系统中解除关联，再删除此人。' : '此人未关联系统。删除后将从负责人名单移除。' }}</p>
         <p v-else-if="action === 'status'">
           {{ target.enabled ? '停用后，此人不能再被选为负责人，也不会接收关联通知。每个系统须保留至少一名有效负责人。' : '启用后，资料完整的负责人可供选择。' }}
         </p>
-        <p v-if="action !== 'delete' || blocked" class="muted">关联 {{ target.systems?.length || 0 }} 个系统</p>
-        <ul v-if="target.systems?.length" class="divide-y divide-border">
-          <li v-for="system in target.systems" :key="system.id" class="flex items-center justify-between gap-2 py-2">
-            <span class="break-all">{{ system.display_name }}</span>
-            <Button variant="outline" size="sm" :disabled="writing" @click="openSystem(system.id)">查看系统</Button>
-          </li>
-        </ul>
+        <SystemAccessList v-if="target.systems?.length" :systems="target.systems" :disabled="writing" @open="openSystem" />
         <div v-if="actionError" ref="actionAlert" tabindex="-1" role="alert" class="text-destructive">{{ actionError }}</div>
       </div>
       <template #footer>
@@ -172,6 +173,10 @@
 import { computed, nextTick, ref } from 'vue'
 import { BookUser, History, RefreshCw, UserPlus } from 'lucide-vue-next'
 import { Alert } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Item, ItemContent } from '@/components/ui/item'
+import IconChip from '../ui/IconChip.vue'
+import SystemAccessList from '../system/SystemAccessList.vue'
 import { Button } from '@/components/ui/button'
 import AppModal from '../ui/AppModal.vue'
 import AppPagination from '../ui/AppPagination.vue'

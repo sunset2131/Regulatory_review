@@ -17,6 +17,9 @@ from db.models import ACTIVE_UPLOAD_STATUSES, UPLOAD_TRANSFER_STATUSES, ReviewRu
 from db.transactions import begin_write
 from pipeline.archive_handler import _fix_filename, _should_ignore, is_legacy_office_file
 from pipeline.doc_parser import SUPPORTED_EXTS
+from services import review_recovery
+from services.system_access import submitter
+from services.evidence_policy import submission_policy
 from services.review_task_service import (
     ReviewTaskError,
     _ensure_no_system_activity,
@@ -169,6 +172,7 @@ def create_upload(
     token = uuid.uuid4().hex
     temp_path = UPLOAD_DIR / "review-tasks" / ".tmp" / f"{token}.upload"
     upload = ReviewUpload(
+        submitted_by=submitter(),
         id=token,
         task_type=task_type,
         incremental=incremental,
@@ -466,9 +470,11 @@ def queue_review_task(
             ensure_new_name(db, upload.requested_system_name, exclude_upload_id=upload.id)
         contacts = validated_task_contacts(db, upload.task_type, json.loads(upload.contacts_json or "[]"))
         feedback = {"material_preflight": material_preflight} if material_preflight else {}
+        feedback["evidence_policy"] = submission_policy()
         if upload.incremental:
             feedback["incremental"] = True
         task = ReviewTask(
+            submitted_by=upload.submitted_by,
             material_feedback_json=json.dumps(feedback, ensure_ascii=False) if feedback else None,
             contacts_version=db.get(System, upload.system_id).contacts_version if upload.system_id is not None else None,
             task_type=upload.task_type,
@@ -489,6 +495,7 @@ def queue_review_task(
             source_file_size=actual_size,
             request_payload_json=json.dumps({"contacts": contacts}, ensure_ascii=False) if upload.task_type == "new_full" else None,
         )
+        review_recovery.register(task)
         db.add(task)
         db.flush()
         upload.actual_file_size = actual_size

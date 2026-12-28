@@ -2,6 +2,7 @@
 交维材料 AI 审核系统 — FastAPI 入口
 """
 import json
+import re
 import asyncio
 import logging
 import os
@@ -32,6 +33,7 @@ from config import (
     settings_scope,
 )
 from db.init_db import init_db
+from accounts_router import router as accounts_router
 from db.models import ReviewMilestoneSummary, ReviewRun, System
 from db.session import ReadSessionLocal, SessionLocal, engine, read_engine, read_sessions
 from pipeline.orchestrator import run as run_pipeline
@@ -227,6 +229,7 @@ app.include_router(material_template_router, prefix="/api")
 app.include_router(asset_ledger_router.router, prefix="/api")
 app.include_router(settings_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
+app.include_router(accounts_router, prefix="/api")
 app.include_router(integration_router, prefix="/api")
 app.include_router(integration_detail_router, prefix="/api")
 app.include_router(asset_handoff_router, prefix="/api")
@@ -767,12 +770,21 @@ async def compare_material(request: Request, run_id: int, item_id: int, material
 
 
 async def _serve_reading(request, run_id, item_id, evidence_id, *, compare, material=False):
+    enhanced = not compare and request.query_params.get("reading") == "1"
+    window = None
+    if enhanced and ("sheet" in request.query_params or "range" in request.query_params):
+        sheet = request.query_params.get("sheet", "")
+        ref = request.query_params.get("range", "")
+        if not (1 <= len(sheet) <= 31 and sheet.isprintable() and re.fullmatch(
+                r"[A-Z]{1,3}[1-9][0-9]{0,6}:[A-Z]{1,3}[1-9][0-9]{0,6}", ref)):
+            raise HTTPException(status_code=400, detail="工作表范围无效。")
+        window = {"sheet": sheet, "ref": ref}
     cancelled = Event()
     disconnect = asyncio.create_task(_cancel_disconnected_preview(request, cancelled))
     try:
         result = await run_heavy(
             _read_evidence_markdown, run_id, item_id, evidence_id, request.cookies.get(COOKIE),
-            preview_deadline(), cancelled, compare, material,
+            preview_deadline(), cancelled, compare, material, enhanced, window,
         )
         return result if result is not None else Response(status_code=204)
     except EvidencePreviewError as exc:
@@ -785,7 +797,7 @@ async def _serve_reading(request, run_id, item_id, evidence_id, *, compare, mate
 
 
 @settings_scope()
-def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, cancelled, compare=False, material=False):
+def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, cancelled, compare=False, material=False, enhanced=False, window=None):
     def authorize():
         try:
             session = authentication.read_session(ReadSessionLocal, cookie) if cookie else None
@@ -795,6 +807,11 @@ def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, canc
             raise EvidencePreviewError("AUTH_LOGIN_REQUIRED", "请重新登录。", 401)
         if session.limited:
             raise EvidencePreviewError("AUTH_PASSWORD_CHANGE_REQUIRED", "请先修改密码。", 403)
+
+        if enhanced:
+            with read_sessions(SessionLocal)() as db:
+                if db.get(ReviewRun, run_id) is None or db.get(ReviewRun, origin_id) is None:
+                    raise EvidencePreviewError("source_missing", "当前账号已无法访问该材料。", 404)
 
     if cancelled.is_set():
         return None
@@ -806,9 +823,15 @@ def _read_evidence_markdown(run_id, item_id, evidence_id, cookie, deadline, canc
             resolved = resolve_markdown(db, run_id, item_id, evidence_id, compare=compare)
     source, origin_id, run_no = resolved[:3]
     comparison = {"origin": origin_id, "chain": resolved[3]} if compare else None
-    result = evidence_markdown.read_in_worker(source, deadline, cancelled, authorize, comparison=comparison)
+    result = evidence_markdown.read_in_worker(source, deadline, cancelled, authorize, comparison=comparison, **({"enhanced": True, "window": window} if enhanced else {}))
     if result is None or cancelled.is_set():
         return None
+    if enhanced and result.get("package"):
+        return Response(content=result["package"], media_type="application/zip", headers={
+            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+            "X-Reading-Source": f"{run_id}/{item_id}/{evidence_id}/{origin_id}",
+            "X-Reading-Request-ID": result["request_id"],
+        })
     return JSONResponse({
         "run_id": run_id, "item_id": item_id, "evidence_id": evidence_id,
         "evidence_run_id": origin_id, "evidence_run_no": run_no, **result,

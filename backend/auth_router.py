@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse
 from config import document_service_settings
 from services import authentication as auth
 from services.runtime_settings import asset_handoff
+from services.system_access import request_scope
 from services.runtime_settings.boundary import request_authority, request_client_address
 
 
@@ -130,6 +131,15 @@ class AuthenticationMiddleware:
                     if session.limited and (method, path) != ("POST", "/api/auth/password"):
                         raise auth.AuthError(403, "AUTH_PASSWORD_CHANGE_REQUIRED", "请先修改初始或临时密码。")
                 request.state.auth_session = session
+                if session and (method, path) not in _AUTH_PATHS:
+                    expected = request.headers.get("x-review-account")
+                    if expected is not None and expected != session.username:
+                        raise auth.AuthError(401, "AUTH_ACCOUNT_CHANGED", "登录账号已变更，请重新加载。")
+                    if session.username != auth.ADMIN:
+                        settings = path == "/api/settings" or path.startswith("/api/settings/")
+                        if (settings and (method, path) != ("GET", "/api/settings")
+                                or path.startswith(("/api/accounts", "/api/test/")) or path == "/api/review"):
+                            raise auth.AuthError(403, "ADMIN_REQUIRED", "仅平台管理员可执行此操作。")
         except auth.AuthError as error:
             await record(error.status)
             return await _failure(error)(scope, receive, send)
@@ -142,7 +152,9 @@ class AuthenticationMiddleware:
                 MutableHeaders(scope=message)["Cache-Control"] = "no-store"
             await send(message)
 
-        return await self.app(scope, receive, no_cache)
+        session = getattr(request.state, "auth_session", None)
+        with request_scope(session.username if session else None, service=bool(request.headers.get("authorization"))):
+            return await self.app(scope, receive, no_cache)
 
     def _check_transport(self, request, path):
         _, secure, authority = _request_context(request)

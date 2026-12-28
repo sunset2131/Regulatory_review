@@ -4,7 +4,7 @@
     <Button type="button" variant="secondary" class="mt-3" @click="boot">重试打开阅读器</Button>
   </div>
   <ReadingLoading v-else-if="!Reader" label="正在打开正文阅读器…" />
-  <component :is="Reader" v-else :run-id="runId" :item-id="itemId" :row="row" :position="position" />
+  <component :is="Reader" v-else :run-id="runId" :item-id="itemId" :row="row" :position="position" :focused="focused" />
 </template>
 
 <script setup>
@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button'
 import { onBeforeUnmount, ref, shallowRef } from 'vue'
 import ReadingLoading from './ReadingLoading.vue'
 
-defineProps({ runId: [Number, String], itemId: [Number, String], row: Object, position: Object })
+defineProps({ runId: [Number, String], itemId: [Number, String], row: Object, position: Object, focused: Boolean })
 // 阅读器按需加载：首次点开时给出与原生预览一致的等待提示；加载失败可原地重试。
 const Reader = shallowRef(null)
 const failure = ref('')

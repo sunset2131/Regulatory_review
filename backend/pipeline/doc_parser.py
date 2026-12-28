@@ -178,6 +178,8 @@ def rebind_file_bundle(bundle: dict, relative_path: str) -> dict:
 
 
 def parse_material_directory(root_dir: str, paths=None, *, source_root=None) -> tuple[list[dict], list[dict]]:
+    from services.evidence_policy import observe_text
+    from services.material_trace import display_path, record
     from services.parse_subprocess import parse_file_subprocess
     from services.review_observability import progress
     values = {**settings_values(), **document_service_settings()}
@@ -188,12 +190,14 @@ def parse_material_directory(root_dir: str, paths=None, *, source_root=None) -> 
     docs, blocks = [], []
     for position, path in enumerate(paths):
         relative = path.relative_to(source_root).as_posix()
-        progress("parsing", current_file=relative, completed_files=position, total_files=len(paths))
+        progress("parsing", current_file=display_path(relative) or "受限材料", completed_files=position, total_files=len(paths))
         deadline = min(time.monotonic() + timeout, task_deadline)
         if os.environ.get("REVIEW_TASK_ID"):
             result = parse_file_subprocess(path, relative, settings=values, deadline=deadline, operation="parse-review")
         else:
             result = parse_file_bundle(str(path), relative, document_values=values, document_deadline=deadline)
+        observe_text(relative, result)
+        record("parsed", relative, result)
         if failure := result.get("service_error"):
             raise document_service_client.DocumentServiceError(**failure)
         if doc := result["doc"]:

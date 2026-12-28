@@ -60,6 +60,7 @@ FILE_ERROR_HINTS = {
 }
 RETRYABLE_BUSY = {(429, "CALLER_BUSY"), (503, "SERVICE_BUSY")}
 UPSTREAM_ERRORS = FILE_ERROR_HINTS.keys() | RETRYABLE_BUSY | {
+    (400, "INVALID_READING_OPTIONS"), (422, "READING_INCOMPLETE"),
     (400, "INVALID_REQUEST"), (401, "UNAUTHORIZED"), (408, "UPLOAD_TIMEOUT"),
     (500, "INTERNAL_ERROR"), (503, "SERVICE_UNAVAILABLE"), (503, "CONVERSION_ENGINE_FAILED"),
 }
@@ -284,14 +285,17 @@ class _Call:
             self._check_deadline()
             yield
 
-    async def _request(self, method, path, media_type, limit, *, upload=None, params=None, retry=False):
+    async def _request(self, method, path, media_type, limit, *, upload=None, params=None, retry=False, options=None):
         self._check_deadline()
         self.status = self.request_id = self.header_id = None
         headers = {"Accept-Encoding": "identity", "Accept": media_type}
         files = None
-        if upload is not None:
+        if upload is not None or path == "/v1/office/capabilities":
             headers["Authorization"] = f"Bearer {self.token}"
+        if upload is not None:
             files = {"file": (f"material.{self.kind}", upload, MEDIA_TYPES[self.kind])}
+        if options is not None:
+            files["options"] = (None, json.dumps(options, ensure_ascii=False))
         request = httpx.Request(method, self.url + path, headers=headers, files=files, params=params)
         async with self._admission():
             self.upstream_retries += retry
@@ -304,6 +308,8 @@ class _Call:
             self.status = response.status_code
             self.header_id = response.headers.get("X-Request-ID")
             self.request_id = _trusted_id(self.header_id)
+            if self.status in (404, 405) and request.url.path.endswith("/v1/office/capabilities"):
+                return None
             if self.status != 200:
                 if not 400 <= self.status <= 599:
                     raise self._invalid()
@@ -369,10 +375,40 @@ class _Call:
                 raise DocumentServiceError("INPUT_LIMIT_EXCEEDED", 413)
             yield upload
 
-    async def _file(self, source, path, media_type, limit, params):
+    async def capabilities(self):
+        raw = await self._request("GET", "/v1/office/capabilities", "application/json", 256 * 1024)
+        if raw is None:
+            return None
+        caps = self._json(raw)
+        self._json_request_id(caps)
+        if self.status != 200:
+            code = caps.get("code")
+            if not isinstance(code, str) or (self.status, code) not in UPSTREAM_ERRORS:
+                raise self._invalid()
+            raise DocumentServiceError(code, self.status, self.request_id)
+        if not isinstance(caps.get("protocol_version"), str):
+            raise self._invalid()
+        if caps["protocol_version"] != "1.0":
+            return None
+        if not (isinstance(caps.get("formats"), list) and isinstance(caps.get("limits"), dict)
+                and isinstance(caps.get("codecs"), dict)):
+            raise self._invalid()
+        return caps
+
+    async def _file(self, source, path, media_type, limit, params, *, options=None):
         for attempt in range(2):
-            with self._open_upload(source) as upload:
-                body = await self._request("POST", path, media_type, limit, upload=upload, params=params, retry=bool(attempt))
+            try:
+                with self._open_upload(source) as upload:
+                    body = await self._request("POST", path, media_type, limit, upload=upload, params=params, retry=bool(attempt), options=options)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                from services.review_recovery import enabled
+                if self.fail_fast or attempt or not enabled():
+                    raise
+                delay = random.uniform(0.5, 1.5)
+                if delay >= self._remaining():
+                    raise
+                await asyncio.sleep(delay)
+                continue
             if self.status == 200:
                 return body
             payload = self._json(body)

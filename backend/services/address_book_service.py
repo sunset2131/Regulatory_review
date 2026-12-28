@@ -216,6 +216,11 @@ def list_contacts(db, *, q=None, enabled=None, offset=0, limit=50):
 
 
 def _check_versions(db, row, payload):
+    from services.system_access import restricted, system_ids
+    links = SystemContact.__table__.c
+    if restricted() and db.scalar(select(links.id).where(
+            links.address_book_contact_id == row.id, links.system_id.not_in(system_ids())).limit(1)):
+        raise ContactValidationError("该负责人由多个权限范围共用，请联系管理员修改。", "CONTACT_SCOPE", 403)
     if not all(isinstance(payload.get(key), str) and payload[key].strip() for key in _VERSIONS):
         raise ContactValidationError("须提供负责人版本和影响范围版本，请刷新后重试。")
     if row.version != payload["version"]:

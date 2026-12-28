@@ -7,6 +7,7 @@ from uuid import uuid4
 from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from db.auth_models import accounts
 from services.system_service import normalize_system_name
 
 
@@ -21,6 +22,7 @@ def utc_now() -> datetime:
 class System(Base):
     __tablename__ = "systems"
 
+    owner_username: Mapped[str] = mapped_column(String(32), nullable=False, server_default="admin", index=True)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     system_key: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     system_name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -66,6 +68,15 @@ class System(Base):
 @event.listens_for(System.system_alias, "set")
 def _normalize_alias(target, value, _oldvalue, _initiator):
     target.normalized_alias = normalize_system_name(value) if value else None
+
+
+class SystemGrant(Base):
+    __tablename__ = "system_grants"
+    __table_args__ = (UniqueConstraint("username", "system_id", name="uq_system_grants_user_system"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(32), ForeignKey(accounts.c.username, ondelete="CASCADE"))
+    system_id: Mapped[int] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"))
 
 
 class ReviewRun(Base):
@@ -139,6 +150,7 @@ class ReviewManualConfirmation(Base):
 
 class ReviewTask(Base):
     __tablename__ = "review_tasks"
+    submitted_by: Mapped[str] = mapped_column(String(32), nullable=False, server_default="admin")
     __table_args__ = (
         CheckConstraint(
             "task_type IN ('new_full', 'existing_full', 'recheck')",
@@ -186,6 +198,9 @@ class ReviewTask(Base):
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     contacts_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     contact_notice: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    execution_generation: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    recovery_json: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
+    material_trace_json: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
     material_feedback_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     request_payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -201,6 +216,7 @@ ACTIVE_UPLOAD_STATUSES = (*UPLOAD_TRANSFER_STATUSES, "awaiting_confirmation")
 
 class ReviewUpload(Base):
     __tablename__ = "review_uploads"
+    submitted_by: Mapped[str] = mapped_column(String(32), nullable=False, server_default="admin")
     __table_args__ = (
         CheckConstraint(
             "status IN ('created', 'uploading', 'validating', 'awaiting_confirmation', 'review_queued', 'failed', 'cancelled')",

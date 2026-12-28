@@ -34,6 +34,7 @@
     "charts.css": "^1.2.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "fflate": "^0.8.4",
     "lucide-vue-next": "^0.468.0",
     "reka-ui": "^2.13.0",
     "tailwindcss": "^4.3.2",

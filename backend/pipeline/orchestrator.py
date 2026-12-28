@@ -48,6 +48,8 @@ from utils.time_utils import select_check_item_time
 
 logger = logging.getLogger(__name__)
 from services.review_observability import progress
+from services.material_trace import record, scoring_documents
+from services.evidence_policy import remember_scope
 from services.domain_catalog import category_fields, rule_family
 from services.review_scope import attach_rule_snapshot, capture_rule_snapshot, validate_full_report
 from services.topology_image import TOPOLOGY_SHEET, topology_images
@@ -273,6 +275,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
         parsed_workbooks.update({kind: value for kind, value in workbooks.items()
                                  if target_item_names is None or kind in selected_kinds})
 
+    record("assign", extract_dir, items, {x["rule"]["name"]: workbook_kinds(domain, x["rule"]["name"]) for x in items})
     prepare_assets(items, domain, workbooks, allowed_domains, inherited_hosts)
     if track:
         changes = incremental.prepare(items, files, review_domain, rules, synonyms, incremental_base, manifest_out)
@@ -342,6 +345,7 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
     report.update(category_fields(review_domain))
     if legacy_bm and domain == "BM":
         report["asset_domain_policy"] = "legacy_bm"
+    record("finish", report)
     return report
 
 
@@ -431,6 +435,7 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
         if assessment:
             assessment.reason = "按本轮资产清单重新核验"
         decision = asset_decision(item["asset_result"])
+        record("program", rule["name"], workbook_kinds(rule["domains"][0], rule["name"]))
         decision["item_name"] = rule["name"]
         return decision, [], _collect_coverage_docs(check_dir["path"])
 
@@ -447,6 +452,7 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
             docs = _fallback_documents(check_dir["path"], fallback_errors, source_root=item.get("source_root"),
                                        warnings=fallback_warnings)
         coverage_docs = _collect_coverage_docs(check_dir["path"])
+        remember_scope(rule["name"], check_dir["path"], item.get("source_root"), docs)
         retrieval = material_index
         if assessment:
             try:
@@ -467,6 +473,8 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
         workbook_result, not_applicable = None, set()
         if "workbooks" in item:
             workbook_result, not_applicable = review_workbooks(rule, item["workbooks"], item["allowed_business_domains"], extracted, current=current)
+            if workbook_result:
+                record("program", rule["name"], workbook_kinds(rule["domains"][0], rule["name"]))
         else:
             _set_certificate_sheet_presence(extracted, docs)
             if topology_required:
@@ -488,7 +496,8 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
                  "evidence": problem["message"], "source": problem.get("source_file"),
                  "blocking": True, "certainty": "confirmed", "verified_by": "program"}
                 for problem in workbook_result["violations"]]
-        decision = make_decision(rule, extracted, missing, evidence, **kwargs)
+        with scoring_documents(docs):
+            decision = make_decision(rule, extracted, missing, evidence, **kwargs)
         accounts = []
         if rule["name"] == "后台账号" and workbook_result and workbook_result["status"] == "passed":
             sheet = validation.find_sheet(item["workbooks"]["accounts"].get("sheets", []), "os_host_account")

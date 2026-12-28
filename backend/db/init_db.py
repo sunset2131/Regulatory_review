@@ -37,6 +37,9 @@ def upgrade_legacy_sqlite() -> None:
     db_dir.mkdir(parents=True, exist_ok=True)
     _preserve_legacy_handover_tables()
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as connection:
+        if "owner_username" not in {c["name"] for c in inspect(connection).get_columns("systems")}:
+            connection.exec_driver_sql("ALTER TABLE systems ADD COLUMN owner_username VARCHAR(32) NOT NULL DEFAULT 'admin'")
     _migrate_contact_links()
     _migrate_review_progress()
     _migrate_review_domains()
@@ -131,6 +134,8 @@ def _migrate_review_domains() -> None:
             connection.exec_driver_sql('ALTER TABLE "systems" ADD COLUMN "review_summary_json" TEXT')
         for table in ("review_uploads", "review_tasks"):
             columns = {column["name"] for column in inspect(connection).get_columns(table)}
+            if "submitted_by" not in columns:
+                connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN submitted_by VARCHAR(32) NOT NULL DEFAULT 'admin'")
             for name in ("requested_domain", "previous_domain", "requested_review_domain", "previous_review_domain"):
                 if name not in columns:
                     connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" VARCHAR(8)')
@@ -208,6 +213,12 @@ def _migrate_upload_fields() -> None:
             for name in ("requested_system_name", "requested_normalized_name"):
                 if name not in columns:
                     connection.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" VARCHAR(255)')
+            if table == "review_tasks" and "execution_generation" not in columns:
+                connection.exec_driver_sql("ALTER TABLE review_tasks ADD COLUMN execution_generation INTEGER NOT NULL DEFAULT 0")
+            if table == "review_tasks" and "recovery_json" not in columns:
+                connection.exec_driver_sql("ALTER TABLE review_tasks ADD COLUMN recovery_json TEXT")
+            if table == "review_tasks" and "material_trace_json" not in columns:
+                connection.exec_driver_sql("ALTER TABLE review_tasks ADD COLUMN material_trace_json TEXT")
             if table == "review_tasks" and "material_feedback_json" not in columns:
                 connection.exec_driver_sql("ALTER TABLE review_tasks ADD COLUMN material_feedback_json TEXT")
             if table == "review_uploads" and "preflight_json" not in columns:

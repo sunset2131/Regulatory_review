@@ -7,6 +7,7 @@ from db.models import ACTIVE_UPLOAD_STATUSES, ReviewRun, ReviewTask, ReviewUploa
 from services.domain_catalog import category_fields, stored_review_domain, system_domain_fields
 from services.system_service import normalize_system_name
 from services.upload_expiry import expired_upload_filter
+from services.system_access import restricted
 
 
 class SystemIdentityError(ValueError):
@@ -70,7 +71,14 @@ def ensure_new_name(db, name, *, exclude_upload_id=None, exclude_task_id=None):
         uploads = uploads.where(ReviewUpload.id != exclude_upload_id)
     if exclude_task_id:
         tasks = tasks.where(ReviewTask.id != exclude_task_id)
-    upload_id = db.scalar(uploads.limit(1))
-    task_id = db.scalar(tasks.limit(1))
+    if restricted():
+        table = System.__table__.c
+        if db.scalar(select(table.id).where(or_(table.normalized_name == normalized,
+                                                 table.normalized_alias == normalized)).limit(1)):
+            raise SystemIdentityError(409, "REVIEW_SYSTEM_NAME_BUSY", "该名称不可用，请修改后重试。")
+    upload_id = db.scalar(uploads.limit(1).execution_options(global_reservation=True))
+    task_id = db.scalar(tasks.limit(1).execution_options(global_reservation=True))
     if upload_id is not None or task_id is not None:
+        if restricted():
+            raise SystemIdentityError(409, "REVIEW_SYSTEM_NAME_BUSY", "该名称不可用，请修改后重试。")
         raise SystemIdentityError(409, "REVIEW_SYSTEM_NAME_BUSY", "该名称已有上传或审核正在进行，请等待完成或修改名称。", {"upload_id": upload_id, "task_id": task_id})

@@ -2,6 +2,7 @@
 
 const REVIEW_TYPES = { full: '完整审核', recheck: '复审', force_pass: '人工确认通过' }
 const TASK_TYPES = { new_full: '新系统完整审核', existing_full: '重新完整审核', recheck: '复审未通过项' }
+export const FULL_REVIEW_ACTION_LABEL = '重新完整审核/新增域'
 
 // 投递时的四选一：B/M/S 是应用系统，S-OS 是 S 域下的 OS 纳管。
 // 「名称」是选项标题，「归属」给出业务域与类型，「hint」给该类别独有的清单路径，

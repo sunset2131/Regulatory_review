@@ -12,15 +12,21 @@ review_compose config --quiet
 
 ## 准备镜像
 
-平台只构建 `frontend` 和 `backend`。从[独立文档服务](https://github.com/sunset2131/document-processing-service)的发布方获取镜像包。使用默认版本时，导入后核对 revision 是否为 `aa57d2e90b5ca59e0e9fdddeff802fe9744a1154`。
+平台只构建 `frontend` 和 `backend`。从[独立文档服务](https://github.com/sunset2131/document-processing-service)的发布方获取镜像包。使用默认版本时，导入后核对 revision 是否为 `545ec6c0068febb61094ede1556e22eec77160d9`。
 
 ```bash
 docker load -i /path/to/document-service.tar
-docker image inspect document-processing-service:offline-review-aa57d2e90b5c \
+docker image inspect document-processing-service:1.2.0-545ec6c0068f \
   --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
 ```
 
 可通过 `PLATFORM_FRONTEND_IMAGE`、`PLATFORM_BACKEND_IMAGE`、`DOCUMENT_SERVICE_IMAGE` 指定独立镜像标签。构建前后端时保持 `ENTITY_INFORMATION_ENABLED` 一致。
+
+### 升级图文阅读服务
+
+已有部署先核对数据库版本和在途任务。已达到 `20261228_05` 的实例无需为图文阅读另做迁移。备份原镜像引用、编排文件及受保护的环境文件。按原项目名和原有覆盖文件启动，保留五个卷、数据库连接、服务凭证、域名、端口及转发。仅在环境文件中更新三个镜像引用。先验证新镜像能以原参数启动，再在任务空闲时切换。
+
+同机后端沿用 `http://document-service:8000`，无需映射新的宿主机端口。平台的 40 MiB 单文件和 300 页限制保持不变。登录后检查已保存连接、阅读能力、Word 图文、Excel 续读、PDF 预览及历史报告。旧版本不支持图文包时仍可读取纯文字。若验收失败且数据库版本未变，可恢复原镜像配置并重新创建这三个服务，保留现有数据卷。
 
 构建默认从 `https://registry.npmjs.org/` 下载锁文件指定版本，并校验完整性。内网构建机可以在私有 env 文件设置 `NPM_REGISTRY=https://npm.example.com/`，两个目标会共用此构建参数。请使用可从构建网络访问的地址，不在 URL 中放凭证。下面的备用命令需要手工给两条 `docker build` 传入相同的 `--build-arg NPM_REGISTRY=https://npm.example.com/` 才能使用自选仓库。
 
@@ -41,7 +47,7 @@ DOCKER_BUILDKIT=0 docker build -f Dockerfile --target backend -t regulatory-revi
 
 ```bash
 docker image save -o review-images.tar regulatory-review-frontend:local \
-  regulatory-review-backend:local document-processing-service:offline-review-aa57d2e90b5c
+  regulatory-review-backend:local document-processing-service:1.2.0-545ec6c0068f
 sha256sum review-images.tar > review-images.tar.sha256
 ```
 
@@ -159,16 +165,20 @@ review_compose run --no-deps --rm backend python scripts/manage_database.py chec
 review_compose up --no-build -d --wait
 ```
 
-4. 核对 `/api/health`、管理员登录、设置保存、文档服务探针、历史轮次、原件下载、报告、台账同步和修改历史。当前迁移 `20261228_02`，新增上传增量选项和完整审核私有快照。旧轮次无需回填，回退会丢失这两列。此前 `20261228_01` 为审核任务新增可空的 `material_feedback_json`。旧任务无需回填。降级会删除任务反馈列，请先备份。用测试包核对缺件提醒、任务自动入队和报告导出。此前 `20261227_02` 新增负责人名单关联和版本检查，升级后按[负责人名单升级核对](#负责人名单升级核对)处理。`20261227_01` 新增人工确认记录，已有记录时拦截降级。此前的 `20261223_01` 允许在服务器终端[增加同权限管理员](../docs/login-authentication.md)，保留原账号和会话。此前的 `20261212_03` 删除内部资产检索的五张派生缓存表及投影队列，并移除审计触发器中的投影入队语句。正式台账、审计、历史报告与原始文件保留。回退需同时恢复升级前的数据库和程序。上一版迁移 `20261212_02` 将 ZIP 编码移入「审核与任务」，清除废弃的本机转换工具配置。运行中遇到升级锁占用时，应先确认旧协调器已停止。
+4. 核对 `/api/health`、管理员登录、设置保存、文档服务探针、历史轮次、原件下载、报告、台账同步和修改历史。当前迁移 `20261228_05`，历史系统和审核归 `admin`，保留密码并注销其他账号的旧会话。检查普通账号可见范围、共享负责人和脱敏设置。已有普通账号或独立业务记录时禁止直接降级到共享版本。`20261228_03` 和 `20261228_04` 新增任务私有解析明细、执行代次和恢复信息，降级会删除这些记录。此前 `20261228_02` 新增上传增量选项和完整审核私有快照。旧轮次无需回填，回退会丢失这两列。此前 `20261228_01` 为审核任务新增可空的 `material_feedback_json`。旧任务无需回填。降级会删除任务反馈列，请先备份。用测试包核对缺件提醒、任务自动入队和报告导出。此前 `20261227_02` 新增负责人名单关联和版本检查，升级后按[负责人名单升级核对](#负责人名单升级核对)处理。`20261227_01` 新增人工确认记录，已有记录时拦截降级。此前的 `20261223_01` 允许在服务器终端[创建额外账号](../docs/login-authentication.md)，保留原账号和会话。此前的 `20261212_03` 删除内部资产检索的五张派生缓存表及投影队列，并移除审计触发器中的投影入队语句。正式台账、审计、历史报告与原始文件保留。回退需同时恢复升级前的数据库和程序。上一版迁移 `20261212_02` 将 ZIP 编码移入「审核与任务」，清除废弃的本机转换工具配置。运行中遇到升级锁占用时，应先确认旧协调器已停止。
 
 **回退。** 停止新协调器，单独保留升级后新增数据，恢复同一时间点的程序、编排文件、数据库、卷和凭证。核对增量任务、原件和通知后再开放入口。回退至 `2c572ee` 时，旧版还要求在部署层显式授权相同的文档服务 HTTP 基址。单独回退数据库迁移不能还原已清除的本机路径。
 
 旧版 HTTPS 隔离演练记录见[任务四验收](../docs/superpowers/plans/2026-12-12-document-service-linux-cutover.md)。
 
 
+### 材料解析与任务恢复
+
+新任务默认记录解析明细。关键材料核对默认处于观察模式，自动恢复默认关闭。切换策略前先完成在途任务并备份，按[运行与验收](../docs/renovation/21-material-reliability.md#11-运行与验收)核对适用范围。Compose 中修改 `REVIEW_EVIDENCE_MODE` 或 `REVIEW_RECOVERY_ENABLED` 后需要重新创建后端容器。旧轮次不回填，升级后首次增量复审可能按新策略重新计算。
+
 ## 负责人名单升级核对
 
-1. 先完成在途审核和上传，核实数据库、上传目录、旧程序及配置均有备份。前端、后端与数据库一同升级。确认迁移头为 `20261228_02`。旧客户端无法继续提交纯文本负责人。
+1. 先完成在途审核和上传，核实数据库、上传目录、旧程序及配置均有备份。前端、后端与数据库一同升级。确认迁移头为 `20261228_05`。旧客户端无法继续提交纯文本负责人。
 2. 在「负责人列表 → 历史待核对」逐系统检查。原记录保持可读，不会按同名、同电话或相同邮箱直接绑定。先补全名单中的姓名和邮箱。电话选填，允许多人共用。历史记录和名单均有电话时，号码不一致的记录会列为资料冲突。旧文本未经核对不向该人员发信。
 3. 进入每个系统的负责人页，核对完整名单、各人开关和遗漏项，确认整组后再保存。若发现选错，可在没有后续修改时撤回本次核对，恢复原有待核对记录。发生版本冲突时刷新，重新核对后再保存。恢复、启停、名单修改与重试 AI 说明均不会补发旧通知。
 4. 用测试邮箱和模拟 SMTP 验证已核对人员可以接收新轮次通知、关闭开关后不发送。不要使用真实用户做演练。旧任务或审核中途名单变化时，审核结果仍保留，任务提示重新核对。确认后只影响后续审核。

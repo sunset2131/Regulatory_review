@@ -13,18 +13,26 @@ const props = defineProps({
   active: Boolean,
   report: Boolean,
   final: Boolean,
+  evidence: Object,
+  partial: Boolean,
   standalone: Boolean,
   total: Number,
 })
 const emit = defineEmits(['locate', 'tasks'])
 const open = defineModel({ type: Boolean, default: false })
-const heading = computed(() => props.final ? '目标域清单核对' : '提交时的材料提醒')
+const heading = computed(() => props.evidence ? (props.evidence.pending ? '待核对材料' : '审核依据提醒') : props.final ? '目标域清单核对' : '提交时的材料提醒')
 const description = computed(() => {
+  if (props.evidence) {
+    if (!props.evidence.pending) return '以下为观察结果，未改变本次正式结论。'
+    return '已完成可核对的部分。本次未生成报告，已有轮次保持不变。' +
+      (props.partial ? '请核对最新轮次后重新提交定向补件。' : '请核对后重新提交完整材料包。')
+  }
   if (props.final) return '材料域未切换，原域已保留。请核对以下清单后重新提交。'
   if (props.active) return '已提交审核，无需再次确认。工作表内容将在审核结束后反馈。'
   return '这里记录上传时发现的问题，不重复扣分。审核结论请以本轮报告为准。'
 })
 const labels = {
+  unreadable: '待核对', drill: '待核对', confirmed: '已确认问题',
   empty_directory: '空目录', duplicate_directory: '目录重复', missing_directory: '缺少目录',
   no_supported_files: '无可用附件', empty_file: '空文件',
 }

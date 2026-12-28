@@ -14,6 +14,7 @@ from sqlalchemy import update
 
 from config import LOG_DIR
 from db.models import ReviewTask
+from services.review_recovery import worker_filter
 
 
 PHASE_LABELS = {
@@ -155,7 +156,7 @@ class TaskProgress:
     def _flush(self):
         try:
             with self.session_factory() as db:
-                db.execute(update(ReviewTask).where(ReviewTask.id == self.task_id, ReviewTask.status == "running").values(**self.fields, heartbeat_at=datetime.utcnow()))
+                db.execute(update(ReviewTask).where(ReviewTask.id == self.task_id, ReviewTask.status == "running", *worker_filter()).values(**self.fields, heartbeat_at=datetime.utcnow()))
                 db.commit()
             self.last_flush = time.monotonic()
         except Exception:

@@ -364,7 +364,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import AppModal from '../ui/AppModal.vue'
 import ContactsView from '../views/ContactsView.vue'
 import { DIRECTORY_EXAMPLES, WORKBOOK_LABELS } from '../../lib/materialChecklist'
-import { DOMAIN_OPTIONS, domainLabel, formatBytes as formatSize, readError, domainCategoryLabel, reviewDomainOf } from '../../lib/format'
+import { DOMAIN_OPTIONS, FULL_REVIEW_ACTION_LABEL, domainLabel, formatBytes as formatSize, readError, domainCategoryLabel, reviewDomainOf } from '../../lib/format'
 import { fetchSystemNameConflicts } from '../../api'
 import { useBeforeUnloadGuard } from '../../composables/useWorkspaceNavigation'
 
@@ -474,7 +474,7 @@ const confirmationLead = computed(() => {
 
 const title = computed(() => ({
   new: '投递新系统材料',
-  full: '重新完整审核',
+  full: FULL_REVIEW_ACTION_LABEL,
   recheck: '提交整改材料复审',
 }[props.mode] || '投递材料'))
 
@@ -576,7 +576,7 @@ const submitLabel = computed(() => {
       ? `更新 ${domainCategoryLabel(domain.value)}（重新完整审核）`
       : `新增 ${domainCategoryLabel(domain.value)} 材料`
   }
-  return { new: '开始完整审核', full: '重新完整审核', recheck: '开始复审' }[mode] || '提交'
+  return { new: '开始完整审核', full: FULL_REVIEW_ACTION_LABEL, recheck: '开始复审' }[mode] || '提交'
 })
 
 const domainHint = computed(() => {

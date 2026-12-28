@@ -37,6 +37,9 @@
       </Card>
     </div>
 
+    <MaterialTrace v-if="report?.material_trace" :key="'trace-' + (run?.id || runId)" :run-id="run?.id || runId"
+      :summary="report.material_trace" @inspect="inspectMaterial" />
+    <p v-else-if="run?.id" class="text-xs text-muted-foreground">材料解析情况 · {{ run.review_type === 'force_pass' ? '人工确认沿用原审核材料' : '当时未记录' }}</p>
     <IncrementalReview v-if="report?.incremental_review" :key="'incremental-' + run?.id" :review="report.incremental_review" />
     <MaterialNotice :key="run?.id" report :context="report?.system_name" :issues="report?.material_preflight?.issues" @locate="locateCheckItem" />
 
@@ -144,6 +147,7 @@
 </template>
 
 <script setup>
+import MaterialTrace from '../tasks/MaterialTrace.vue'
 import MaterialNotice from '../tasks/MaterialNotice.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -172,7 +176,13 @@ const props = defineProps({
   focusItem: { type: Object, default: null },
 })
 
-defineEmits(['open-item', 'open-fields'])
+const emit = defineEmits(['open-item', 'open-fields'])
+
+function inspectMaterial(name, source) {
+  const matches = checks.value.filter(check => check.item_name === name)
+  if (matches.length !== 1) return locateCheckItem(name)
+  emit(source ? 'open-item' : 'open-fields', matches[0])
+}
 
 // 系统名称优先用当前名称（可能是用户改过的别名），报告里的 system_name 只是该轮当时的历史值。
 const systemTitle = computed(() => props.system?.display_name

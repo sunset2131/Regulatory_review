@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, MetaData, String, Table
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, MetaData, String, Table, true
 
 
 SCHEMA = "platform_auth"
@@ -8,6 +8,8 @@ accounts = Table(
     Column("username", String(32), primary_key=True),
     Column("password_hash", String(128), nullable=False),
     Column("must_change_password", Boolean, nullable=False),
+    Column("enabled", Boolean, nullable=False, server_default=true()),
+    Column("access_version", Integer, nullable=False, server_default="0"),
 )
 sessions = Table(
     "sessions", metadata,

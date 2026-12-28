@@ -128,6 +128,7 @@ def stage_full_review(
     source_file_size: int | None = None,
     *,
     prepared: PreparedReviewReport | None = None,
+    owner_username: str = "admin",
 ) -> tuple[System, ReviewRun]:
     """Stage a new-system full review without committing the transaction."""
     prepared = prepared or prepare_new_full_report(report, source_file_name)
@@ -138,6 +139,7 @@ def stage_full_review(
     domain = category_fields(review_domain)["domain"]
     system = _get_or_create_system(
         db=db,
+        owner_username=owner_username,
         system_key=build_system_key(system_name, review_domain),
         system_name=system_name,
         normalized_name=normalize_system_name(system_name),
@@ -841,6 +843,7 @@ def _get_or_create_system(
     normalized_name: str,
     domain: str,
     review_domain: str | None = None,
+    owner_username: str = "admin",
 ) -> System:
     review_domain = stored_review_domain(review_domain, domain)
     system = db.execute(
@@ -851,6 +854,7 @@ def _get_or_create_system(
         raise SystemIdentityError(409, "REVIEW_SYSTEM_NAME_CONFLICT", "存在同名系统，请明确选择已有系统或修改名称。", {"candidates": conflicts})
 
     system = System(
+        owner_username=owner_username,
         system_key=system_key,
         system_name=system_name,
         normalized_name=normalized_name,

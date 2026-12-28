@@ -55,6 +55,8 @@ async (page) => {
         effective_version: state.document.effectiveVersion,
         file_version: state.document.fileVersion,
         fields: [
+          { key: 'READING_ENABLED', label: '启用图文阅读', type: 'boolean', source: 'default', value: true,
+            status: 'available', apply_action: 'live', advanced: false },
           {
             key: 'DOCUMENT_SERVICE_URL',
             label: '服务接口地址',
@@ -193,6 +195,8 @@ async (page) => {
     if (path === '/api/auth/session') return json({ state: 'authenticated', username: 'admin' })
     if (path === '/api/systems') return json({ items: [] })
     if (path === '/api/review-tasks') return json({ items: [] })
+    if (path === '/api/settings/reading-capabilities') return json({ supported: true, protocol: '1.0',
+      formats: ['DOCX','XLSX'], images: ['PNG'], limits: { reading_rows: 5000, reading_columns: 256, reading_image_count: 100 } })
     if (path === '/api/settings/history') return json({ items: [], total: 0 })
     if (path === '/api/settings') return json(settingsPayload())
     if (path === '/api/settings/groups/document_tools' && request.method() === 'PATCH') {
@@ -242,7 +246,9 @@ async (page) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await reloadSettingsPage()
 
-  // Initial saved state: only the service pair remains, Token is never echoed.
+  await page.getByRole('button', { name: '检测阅读能力' }).click()
+  await page.getByText('阅读协议 1.0').waitFor()
+  // Saved Token is never echoed.
   assert(await field('DOCUMENT_SERVICE_URL').inputValue() === state.document.url, 'saved URL should be shown')
   assert(await field('DOCUMENT_SERVICE_TOKEN').inputValue() === '', 'saved Token must not be echoed')
   assert(await field('DOCUMENT_SERVICE_TOKEN').getAttribute('type') === 'password', 'Token must use a password input')

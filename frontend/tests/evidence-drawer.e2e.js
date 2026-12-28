@@ -13,7 +13,7 @@
 // historical evidence run labels, fast row switching with a slow success and slow failure,
 // manual retry after 429 / 503, readable PDFs without a match, Blob JSON error decoding,
 // closing mid-flight, focus restore, object URL release and a 390px viewport.
-async (page, basePath = '', output) => {
+async (page, basePath = '', output, readingFixture) => {
   const snapshot = async name => {
     if (!output || basePath) return
     await page.waitForFunction(() => !document.getAnimations().some(a =>
@@ -627,8 +627,13 @@ async (page, basePath = '', output) => {
           : [[1, null, '变更前'], [null, 1, '变更后']],
       })
     }
+    if (path.endsWith('/evidence/ev-b/markdown')) {
+      if (readingScenario === 'revoked') return route.fulfill({ status: 404, json: { detail: '不可访问' } })
+      return route.fulfill(readingFixture(true, new URL(route.request().url()).searchParams.has('range')))
+    }
     if (path.endsWith('/evidence/ev-a/markdown')) {
       markdownReads++
+      if (readingScenario === 'package') return route.fulfill(readingFixture())
       const plan = readingScenario
       if (plan === 'first') await firstReadGate
       const delay = readingDelays['ev-a'] || 0
@@ -782,7 +787,7 @@ async (page, basePath = '', output) => {
   //    uses the item's own run id, and the excerpt/report context stays visible. Displayed rounds
   //    are the system-global run_no values, which differ from both primary keys and domain rounds.
   await locate('源 IP 地址').waitFor()
-  const readingHint = sidebar().getByText('点「渲染 Markdown」可阅读和搜索正文。')
+  const readingHint = sidebar().getByText('点「渲染 Markdown」可查找正文、浏览图片或切换工作表。')
   await readingHint.waitFor()
   const modeNames = ['预览原文件', '渲染 Markdown', '对比两轮']
   for (const name of modeNames) {
@@ -1749,6 +1754,75 @@ async (page, basePath = '', output) => {
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await drawer().waitFor({ state: 'detached' })
+  if (readingFixture) {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    evidenceOne.evidences[1].markdown_status = 'available'
+    readingScenario = 'package'
+    await source.click()
+    await readMarkdown('源 IP 地址').click()
+    const figure = readerPane.getByRole('button', { name: '放大查看 部署截图' })
+    await figure.waitFor()
+    const enterFocus = drawer().getByRole('button', { name: '全屏阅读' })
+    const leaveFocus = drawer().getByRole('button', { name: '退出全屏' })
+    const beforeFocus = markdownReads
+    assert(await readerPane.getByLabel('正文字号').inputValue() === '20', 'font remembered across views')
+    await enterFocus.click()
+    await sidebar().waitFor({ state: 'hidden' })
+    const readyZip = page.waitForEvent('download')
+    await readerPane.getByRole('button', { name: /下载图文包/ }).click()
+    const savedZip = await readyZip
+    assert(savedZip.suggestedFilename().endsWith('图文包（部分）.zip'), 'partial download named correctly')
+    const stream = await savedZip.createReadStream()
+    const chunks = []
+    for await (const chunk of stream) chunks.push(chunk)
+    const bytes = Buffer.concat(chunks)
+    assert(bytes.includes('document.md') && bytes.includes('assets/img-0001.png') && bytes.includes('manifest.json'), 'offline package contents')
+    await figure.click()
+    const zoom = page.getByRole('dialog', { name: '部署截图' })
+    await zoom.getByRole('button', { name: '放大', exact: true }).click()
+    await zoom.getByText(/125%/).waitFor()
+    await page.keyboard.press('Escape')
+    await zoom.waitFor({ state: 'detached' })
+    await figure.waitFor()
+    await leaveFocus.waitFor()
+    await page.keyboard.press('Escape')
+    await enterFocus.waitFor()
+    await sidebar().waitFor()
+    assert(beforeFocus === markdownReads, 'focus and download must not request again')
+    assert(await readerPane.locator('img').count() === 1, 'external links remain text')
+    await readMarkdown('监听端口').click()
+    const grid = readerPane.getByRole('table', { name: '主机清单' })
+    await grid.waitFor()
+    assert(await grid.locator('[data-cell="C1"] button').evaluate(el => getComputedStyle(el).whiteSpace === 'pre'), 'no soft wrapping')
+    await readerPane.getByRole('button', { name: '自动换行' }).click()
+    await readerPane.getByRole('searchbox').fill('主机-64')
+    await grid.getByText('主机-64', { exact: true }).click()
+    await page.getByRole('dialog', { name: /主机清单 · A64/ }).waitFor()
+    await page.keyboard.press('Escape')
+    await readerPane.getByRole('tab', { name: '系统拓扑图' }).click()
+    await readerPane.getByRole('img', { name: '系统拓扑图 · A1' }).waitFor()
+    await readerPane.getByRole('tab', { name: '主机清单' }).click()
+    await readerPane.getByText('继续读取 A65:C65').click()
+    await grid.getByText('主机-65', { exact: true }).waitFor()
+    await readerPane.getByText('返回整本').click()
+    await grid.getByText('主机-64', { exact: true }).waitFor()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await drawer().getByRole('button', { name: '收起材料栏' }).click()
+    await readerPane.getByRole('button', { name: '取消换行' }).waitFor()
+    await snapshot('worksheet')
+    await enterFocus.click()
+    await snapshot('worksheet-focused')
+    await page.goBack()
+    await enterFocus.waitFor()
+    await sidebar().waitFor({ state: 'hidden' })
+    readingScenario = 'revoked'
+    await readerPane.getByText('继续读取 A65:C65').click()
+    await readerPane.getByRole('alert').waitFor()
+    assert(!(await grid.count()) && !(await readerPane.getByRole('button', { name: /下载/ }).count()), 'revoke clears downloads and data')
+    assert(await drawer().evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'sheet overflows drawer')
+    await page.keyboard.press('Escape')
+    await drawer().waitFor({ state: 'detached' })
+  }
   const released = await urls()
   assert(released.created.every(url => released.revoked.includes(url)), 'all object URLs must be released')
   if (output) console.log('Reader [view, viewport, usable width, height]', widths)

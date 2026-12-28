@@ -97,6 +97,24 @@ _define("mail", (
 _define("notifications", (("NOTIFICATION_ENABLED", "发送审核结果通知", False),))
 FIELDS["DOCUMENT_SERVICE_URL"] = Field("服务接口地址", "", "document_tools")
 FIELDS["DOCUMENT_SERVICE_TOKEN"] = Field("访问 Token", "", "document_tools", secret=True)
+_define("document_tools", (
+    ("READING_ENABLED", "启用图文阅读（旧服务自动使用纯文字）", True),
+    ("READING_IMAGES", "提取文档图片", True),
+))
+_define("document_tools", (
+    ("READING_EDGE", "图片最长边（像素）", 2400, 1, 8192),
+    ("READING_QUALITY", "有损图片质量（%）", 90, 1, 100),
+    ("READING_COUNT", "每份材料最多提取图片（张）", 100, 1, 100),
+    ("READING_DEDUP", "重复图片共用一份资源", True),
+    ("READING_WORD_HEADERS", "显示 Word 页眉和页脚", True),
+    ("READING_PDF_DPI", "PDF 整页渲染精度（DPI）", 120, 36, 300),
+    ("READING_PDF_PAGES", "PDF 最多渲染页数", 20, 1, 20),
+    ("READING_ROWS", "Excel 每次读取行数", 1000, 1, 5000),
+    ("READING_COLUMNS", "Excel 每次读取列数", 256, 1, 256),
+    ("READING_BREAKS", "Excel 保留单元格手动换行", True),
+    ("READING_FORMAT", "Excel 使用工作簿显示格式", True),
+), advanced=True)
+READING_FIELDS = frozenset(k for k in FIELDS if k.startswith("READING_"))
 _define("review", (
     ("ZIP_FILENAME_ENCODING", "ZIP 文件名备用编码", "gbk"),
 ))
@@ -121,6 +139,8 @@ _define("review", (
     ("DEBUG_REVIEW_ENDPOINTS_ENABLED", "启用调试接口", False),
 ), action="restart", advanced=True)
 _define("deployment", (
+    ("REVIEW_EVIDENCE_MODE", "关键材料核对模式（off、observe、protect）", "observe"),
+    ("REVIEW_RECOVERY_ENABLED", "启用模型请求前的任务恢复", False),
     ("EVIDENCE_MARKDOWN_ENABLED", "启用证据正文阅读和下载", True),
     ("BACKEND_HOST", "后端监听地址", "127.0.0.1"),
     ("BACKEND_PORT", "后端端口", 8000, 1, 65535),
@@ -202,6 +222,8 @@ def resolve_values(process_env, file_values, overrides, *, document_service=None
                 raw = values["AI_TIMEOUT"]
         try:
             values[key] = "" if field.secret and raw == "" else field.parse(raw)
+            if key == "REVIEW_EVIDENCE_MODE" and values[key].lower() not in {"off", "observe", "protect"}:
+                raise ValueError("关键材料核对模式无效")
         except ValueError:
             errors[key] = "配置值无效或超出允许范围。"
             values[key] = field.default

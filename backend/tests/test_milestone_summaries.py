@@ -36,6 +36,7 @@ class MilestoneSummaryTest(unittest.TestCase):
         self.Session = sessionmaker(self.engine, expire_on_commit=False)
         with self.Session() as db:
             self.system = System(
+                owner_username="reviewer",
                 system_key="订单系统_BM",
                 system_name="订单系统",
                 normalized_name="订单系统",

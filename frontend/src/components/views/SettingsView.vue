@@ -1,5 +1,5 @@
 <template>
-  <section class="settings-shell min-w-0" aria-labelledby="settings-title">
+  <section class="settings-shell min-w-0" :data-viewer="viewing" aria-labelledby="settings-title">
     <header class="settings-header-row">
       <div class="flex min-w-0 flex-wrap items-center gap-2.5">
         <h1 id="settings-title" class="page-title">
@@ -7,6 +7,7 @@
         </h1>
 
         <div v-if="settings" class="flex flex-wrap items-center gap-1.5">
+          <Badge v-if="viewing" variant="info"><LockKeyhole aria-hidden="true" />只读</Badge>
           <Badge variant="secondary">审核 AI {{ reviewAiReady ? '已配置' : '配置不全' }}</Badge>
           <Badge variant="secondary">SMTP {{ mailReady ? '已配置' : '配置不全' }}</Badge>
           <Badge v-if="totalPendingCount > 0" variant="warn">{{ totalPendingCount }} 项待生效</Badge>
@@ -15,7 +16,7 @@
       </div>
 
       <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-        <div class="relative flex w-full items-center sm:w-60">
+        <div class="relative flex w-full min-w-0 items-center sm:w-60" :class="{ 'max-sm:flex-1': viewing }">
           <label for="settings-search" class="sr-only">查找设置</label>
           <Search class="pointer-events-none absolute left-3 size-4 text-muted-foreground" aria-hidden="true" />
           <Input
@@ -40,14 +41,18 @@
           </Button>
         </div>
 
-        <Button type="button" variant="outline" @click="openHistory">
+        <AccountAccess v-if="!viewing" />
+        <Button v-else type="button" variant="outline" :disabled="Boolean(busy)" @click="load">
+          <RefreshCw data-icon="inline-start" aria-hidden="true" />刷新
+        </Button>
+        <Button v-if="!viewing" type="button" variant="outline" @click="openHistory">
           <History :size="14" />
           <span>修改历史</span>
         </Button>
         <Button
           type="button"
           variant="outline"
-          v-if="groupKey !== 'asset_handoff'"
+          v-if="!viewing && groupKey !== 'asset_handoff'"
           :disabled="Boolean(busy) || dirty"
           :title="dirty ? '保存或取消修改后即可重新读取 .env' : '重新读取服务器 .env 文件'"
           @click="reload"
@@ -201,7 +206,14 @@
         </Alert>
 
         <!-- 空分组 -->
-        <AssetHandoffSettings v-if="settings && groupKey === 'asset_handoff'"
+        <Card v-if="settings && viewing && groupKey === 'asset_handoff'" class="flex-row items-center gap-3 p-5">
+          <div class="settings-card__icon"><Link2 aria-hidden="true" /></div>
+          <div>
+            <h2 class="font-semibold">资产平台联动</h2>
+            <p class="mt-1 text-sm text-muted-foreground">仅管理员可查看和管理交接令牌与授权范围。</p>
+          </div>
+        </Card>
+        <AssetHandoffSettings v-else-if="settings && groupKey === 'asset_handoff'"
           @dirty="handoffDirty = $event" @pending="handoffPending = $event" @enabled="handoffEnabled = $event" />
         <Card v-else-if="settings && !group" class="p-8 text-center text-sm text-muted-foreground">
           该分组当前没有可用设置。
@@ -274,6 +286,7 @@
                   </Button>
                   <Button
                     type="button"
+                    v-if="!viewing"
                     :disabled="saveDisabled(section.key)"
                     @click="save(section.key)"
                   >
@@ -289,7 +302,7 @@
                     <span v-for="[label, count] in sourceCounts" :key="label">{{ label }} {{ count }} 项</span>
                   </dd>
                 </dl>
-                <dl v-if="hasTest" class="flex min-w-0 flex-1 basis-56 flex-col gap-1" data-settings-test-summary>
+                <dl v-if="!viewing && hasTest" class="flex min-w-0 flex-1 basis-56 flex-col gap-1" data-settings-test-summary>
                   <dt class="text-muted-foreground">本页最近测试</dt>
                   <dd v-if="busy === 'test'" role="status">正在测试…</dd>
                   <dd v-else-if="lastTest" class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -301,7 +314,7 @@
                   </dd>
                   <dd v-else>暂无当前配置的测试结果</dd>
                 </dl>
-                <Button v-if="hasTest" type="button" variant="outline" size="sm" class="self-center"
+                <Button v-if="!viewing && hasTest" type="button" variant="outline" size="sm" class="self-center"
                   :disabled="testDisabled" @click="focusTest">前往测试</Button>
               </div>
 
@@ -311,6 +324,7 @@
                     {{ block.title }}
                   </h3>
 
+                  <ReadingCapabilities v-if="block.title === '图文阅读'" :viewer="viewing" :key="group.effective_version" />
                   <div v-if="block.common.length" class="grid grid-cols-1 gap-x-4 gap-y-4 md:grid-cols-2">
                     <SettingsField
                       v-for="field in block.common"
@@ -319,12 +333,13 @@
                       :draft="drafts[field.key]"
                       :error="fieldError(field.key)"
                       :busy="Boolean(busy)"
+                      :viewer="viewing"
                       :force-locked="serviceFieldLocked(field)"
                       @change="handleFieldChange(field.key, $event)"
                     />
                   </div>
 
-                  <div v-if="block.key.endsWith('-service') && servicePairingWarning" class="settings-note flex-wrap" role="status">
+                  <div v-if="!viewing && block.key.endsWith('-service') && servicePairingWarning" class="settings-note flex-wrap" role="status">
                     <Info :size="14" class="mt-0.5 shrink-0 text-amber-500" />
                     <span class="min-w-0 flex-1">{{ servicePairingWarning }}</span>
                     <Button
@@ -339,7 +354,7 @@
                     </Button>
                   </div>
 
-                  <div v-if="block.key.endsWith('-service') && serviceReuseNote" class="settings-note flex-wrap" role="status">
+                  <div v-if="!viewing && block.key.endsWith('-service') && serviceReuseNote" class="settings-note flex-wrap" role="status">
                     <Info :size="14" class="mt-0.5 shrink-0 text-slate-400" />
                     <span class="min-w-0 flex-1">{{ serviceReuseNote }}</span>
                   </div>
@@ -364,7 +379,7 @@
                         </span>
                       </span>
                       <span class="text-xs font-normal text-muted-foreground">
-                        {{ expanded[block.key] ? '点击收起' : '展开配置并发、超时与高级项' }}
+                        {{ expanded[block.key] ? '点击收起' : block.title === '图文阅读' ? '图片质量、工作表与 PDF' : '展开配置并发、超时与高级项' }}
                       </span>
                     </summary>
                     <div class="mt-3.5 grid grid-cols-1 gap-x-4 gap-y-4 md:grid-cols-2">
@@ -375,6 +390,7 @@
                         :draft="drafts[field.key]"
                         :error="fieldError(field.key)"
                         :busy="Boolean(busy)"
+                        :viewer="viewing"
                         :force-locked="serviceFieldLocked(field)"
                         @change="handleFieldChange(field.key, $event)"
                       />
@@ -387,7 +403,7 @@
 
           <!-- 通用文档解析服务连接测试 -->
           <section
-            v-if="groupKey === 'document_tools' && serviceFields.length"
+            v-if="!viewing && groupKey === 'document_tools' && serviceFields.length"
             aria-labelledby="settings-document-service-test-title"
           >
             <Card class="gap-0 overflow-visible p-4 sm:p-5">
@@ -469,7 +485,7 @@
           </section>
 
           <section
-            v-if="TEST_LABELS[groupKey]"
+            v-if="!viewing && TEST_LABELS[groupKey]"
             aria-labelledby="settings-test-title"
           >
             <Card class="gap-0 overflow-visible p-4 sm:p-5">
@@ -552,7 +568,7 @@
             </Card>
           </section>
 
-          <section v-if="groupKey === 'mail'" aria-labelledby="settings-mail-title">
+          <section v-if="!viewing && groupKey === 'mail'" aria-labelledby="settings-mail-title">
             <Card class="gap-0 overflow-visible p-4 sm:p-5">
               <header class="settings-card__head">
                 <div class="flex min-w-0 items-start gap-3">
@@ -593,13 +609,13 @@
             </Card>
           </section>
           <!-- 审核与任务分组专属「报告材料覆盖联动映射」维护卡片 -->
-          <CoverageMapCard v-if="groupKey === 'review'" />
+          <CoverageMapCard v-if="!viewing && groupKey === 'review'" />
         </template>
       </div>
     </div>
 
     <!-- 修改历史侧滑抽屉 -->
-    <Teleport to="body">
+    <Teleport v-if="!viewing" to="body">
       <dialog
         ref="historyDialog"
         class="overlay-enter settings-history m-0 ml-auto h-dvh max-h-none w-full max-w-xl border-0 border-l border-slate-200/85 bg-white p-0 text-slate-800 shadow-2xl"
@@ -730,6 +746,8 @@
 </template>
 
 <script setup>
+import ReadingCapabilities from './ReadingCapabilities.vue'
+import AccountAccess from './AccountAccess.vue'
 import { computed, nextTick, onMounted, ref, toRef, watch } from 'vue'
 import {
   AlertCircle,
@@ -739,6 +757,7 @@ import {
   FileText,
   FlaskConical,
   History,
+  LockKeyhole,
   Info,
   Mail,
   RefreshCw,
@@ -769,13 +788,14 @@ import {
   settingsDeploymentMode, settingsFieldReadOnly, settingsPending, settingsSection, settingsSourceLabel, useSettings,
 } from '../../composables/useSettings'
 
-const props = defineProps({ groupKey: { type: String, required: true } })
+const props = defineProps({ groupKey: { type: String, required: true }, viewer: Boolean })
 const emit = defineEmits(['select-group', 'dirty', 'pending'])
 const {
   settings, group, drafts, edits, dirty: fieldDirty, testableDirty, documentServiceDirty, busy, loadError, saveError, saveNotice,
   reloadError, reloadStatus, testOutcome, testError, history, historyLoading, historyError, setDraft, discard, load, save,
   reload, test, loadHistory,
-} = useSettings(toRef(props, 'groupKey'))
+} = useSettings(toRef(props, 'groupKey'), props.viewer)
+const viewing = computed(() => props.viewer || settings.value?.read_only === true)
 const handoffDirty = ref(false)
 const handoffPending = ref(false)
 const handoffEnabled = ref(null)
@@ -922,18 +942,19 @@ const totalPendingCount = computed(() => (settings.value?.groups ?? []).reduce((
 const deploymentMode = computed(() => settingsDeploymentMode(settings.value))
 const managedFields = computed(() => (group.value?.fields ?? []).filter(settingsFieldReadOnly))
 
+const configured = field => field?.configured ?? Boolean(field?.value)
 const reviewAiReady = computed(() => {
   const g = settings.value?.groups.find((item) => item.key === 'review_ai')
   if (!g) return false
   const byKey = Object.fromEntries(g.fields.map((f) => [f.key, f]))
-  return Boolean(byKey.AI_BASE_URL?.value && byKey.AI_MODEL?.value && byKey.AI_API_KEY?.secret_configured)
+  return Boolean(configured(byKey.AI_BASE_URL) && configured(byKey.AI_MODEL) && byKey.AI_API_KEY?.secret_configured)
 })
 
 const mailReady = computed(() => {
   const g = settings.value?.groups.find((item) => item.key === 'mail')
   if (!g) return false
   const byKey = Object.fromEntries(g.fields.map((f) => [f.key, f]))
-  return Boolean(byKey.SMTP_HOST?.value && (byKey.SMTP_FROM?.value || byKey.SMTP_USERNAME?.value))
+  return configured(byKey.SMTP_HOST) && (configured(byKey.SMTP_FROM) || configured(byKey.SMTP_USERNAME))
 })
 
 const reloadProblem = computed(() => reloadError.value || (reloadStatus.value?.status === 'error' ? {
@@ -968,7 +989,7 @@ const sections = computed(() => Object.keys(SECTION_TITLES).flatMap((key) => {
   const local = fields.filter((field) => !service.includes(field))
   const blocks = [
     { key: `${key}-service`, title: service.length && local.length ? '通用文档解析服务' : '', fields: service },
-    { key, title: '', fields: local },
+    { key, title: service.length ? '图文阅读' : '', fields: local },
   ].filter((block) => block.fields.length).map((block) => {
     const commonFields = block.fields.filter((field) => !field.advanced || isDocumentServiceField(field))
     const advancedFields = block.fields.filter((field) => field.advanced && !isDocumentServiceField(field))
@@ -1066,6 +1087,7 @@ function groupDotClass(key) {
 }
 
 function groupDotTitle(key) {
+  if (key === 'asset_handoff' && viewing.value) return '仅管理员可查看'
   if (key === 'asset_handoff' && handoffEnabled.value === null) return '打开查看联动状态'
   const p = groupPendingCount(key)
   if (p > 0) return `${p} 项部署变更待生效`
@@ -1073,6 +1095,7 @@ function groupDotTitle(key) {
 }
 
 function sectionDescription(sectionKey) {
+  if (viewing.value) return '仅可查看当前生效的配置，服务地址和凭据已隐藏。'
   if (sectionKey === 'live') return GROUP_FULL_DESC[props.groupKey] || '保存后立即在运行时生效。'
   if (sectionKey === 'standby') return '当前由服务器环境变量接管，此处保存仅写入 .env 备用值。'
   return '保存到后端 .env。进程环境变量优先，前端和构建参数需在部署端同步修改。'
@@ -1145,6 +1168,7 @@ function serviceFieldLocked(field) {
 }
 
 function handleFieldChange(key, change) {
+  if (viewing.value) return
   // 更换解析服务地址并恢复文件配置时，地址与 Token 必须成对恢复。
   if (props.groupKey === 'document_tools' && key === 'DOCUMENT_SERVICE_URL' && change?.action === 'restore_file') {
     const token = serviceTokenField.value
@@ -1211,6 +1235,16 @@ function closeHistory() {
 </script>
 
 <style scoped>
+.settings-shell[data-viewer="true"] :deep(:is(.settings-dropdown__trigger, [data-slot="input"], [data-slot="textarea"]):disabled) {
+  color: var(--color-ink-soft);
+  background-color: var(--field-surface);
+  border-color: var(--field-border);
+  opacity: 1;
+  box-shadow: none;
+  cursor: default;
+  -webkit-text-fill-color: currentColor;
+}
+
 .settings-header-row {
   display: flex;
   flex-wrap: wrap;

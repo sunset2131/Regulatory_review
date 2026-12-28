@@ -1,6 +1,7 @@
 """Execute one persisted review task outside the HTTP request path."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import dataclass, replace
@@ -35,6 +36,7 @@ from services.review_store import (
     stage_full_review_for_system,
     stage_recheck_review,
 )
+from services import review_recovery
 from services.review_task_service import ReviewTaskError, mark_task_failed, validate_incremental_request
 from services.workbook_extraction_service import TEMPLATES, extract_workbooks, prepare_run_extractions, stage_run_extractions
 from services.system_identity import SystemIdentityError, ensure_new_name
@@ -48,6 +50,8 @@ from services.review_scope import validate_full_report
 from services.review_domain_replacement import cleanup_source_files, remove_source_domain
 from services.material_workbooks import TEMPLATE_VERSION
 from services.material_preflight import switch_findings
+from services.material_trace import observe, record
+from services import evidence_policy
 from pipeline.workbook_review import MANDATORY_TABLES
 
 
@@ -74,6 +78,9 @@ class TaskInput:
     source_review_domain: str | None = None
     source_base_run_id: int | None = None
     incremental: bool = False
+    policy: dict | None = None
+    generation: int = 0
+    expected_digest: str | None = None
 
 
 class ReviewTaskRunError(Exception):
@@ -93,21 +100,56 @@ def run_review_task(
 ) -> None:
     """Run, persist and complete one task; failures become terminal task rows."""
     outcome = "failed"
+    generation = review_recovery.generation()
     try:
         task_input = _load_task_input(session_factory, task_id)
+        generation = task_input.generation
         progress("reading_archive")
-        result = _calculate(task_input, session_factory, pipeline_runner)
+        with observe(session_factory, task_id), evidence_policy.assessment() as evidence:
+            try:
+                result = _calculate(task_input, session_factory, pipeline_runner)
+            except (Exception, review_recovery.DispatchStopped):
+                record("save", False)
+                raise
+            summary = record("save", True)
+            if summary:
+                for key in ("report", "raw_report", "merged_report"):
+                    if key in result:
+                        result[key]["material_trace"] = summary
+            policy = task_input.policy or {}
+            if policy.get("mode") in ("protect", "observe"):
+                protect = policy["mode"] == "protect"
+                if protect and policy.get("version") != evidence_policy.VERSION:
+                    raise ReviewTaskRunError("REVIEW_POLICY_CHANGED", "审核策略已升级，请重新提交。")
+                try:
+                    findings = evidence.evaluate(result, task_input.requested_review_domain)
+                except Exception:
+                    if protect:
+                        raise
+                    logger.warning("evidence_observation_incomplete task_id=%s", task_id)
+                    findings = None
+                if findings:
+                    findings["pending"] = protect
+                    if protect:
+                        raise ReviewTaskRunError(evidence_policy.PENDING,
+                            "关键材料待核对，本次未生成报告。请核对后重新提交。",
+                            findings={"evidence_review": findings})
+                    result["evidence_review"] = findings
         progress("persisting")
         run_id, run_no, system_id = _persist_result(session_factory, task_input, result)
         outcome = "succeeded"
+    except review_recovery.DispatchStopped:
+        mark_task_failed(session_factory, task_id, "REVIEW_MODEL_UNCONFIRMED",
+                         "无法确认模型请求状态，已停止自动重试。请核对后重新提交。", generation=generation)
+        return
     except DocumentServiceError as exc:
         logger.warning("review_document_service_failed task_id=%s code=%s status=%s request_id=%s",
                        task_id, exc.code, exc.status, exc.request_id)
-        mark_task_failed(session_factory, task_id, exc.code, str(exc))
+        mark_task_failed(session_factory, task_id, exc.code, str(exc), generation=generation)
         return
     except ReviewTaskRunError as exc:
         logger.exception("审核任务失败: task_id=%s code=%s", task_id, exc.code)
-        mark_task_failed(session_factory, task_id, exc.code, exc.message, final_findings=exc.findings)
+        mark_task_failed(session_factory, task_id, exc.code, exc.message, final_findings=exc.findings, generation=generation)
         return
     except Exception:
         logger.exception("审核任务发生未分类异常: task_id=%s", task_id)
@@ -115,7 +157,7 @@ def run_review_task(
             session_factory,
             task_id,
             "REVIEW_PIPELINE_FAILED",
-            "审核处理失败，请检查材料后重新提交。",
+            "审核处理失败，请检查材料后重新提交。", generation=generation,
         )
         return
     finally:
@@ -130,14 +172,31 @@ def run_review_task(
     )
 
 
+def _check_submitter_access(db, task):
+    """Repeat at publication under the same write lock as grant changes."""
+    from db.auth_models import accounts
+    from services.system_access import ADMIN, request_scope
+
+    if task.submitted_by == ADMIN:
+        return
+    enabled = db.scalar(select(accounts.c.enabled).where(
+        accounts.c.username == task.submitted_by))
+    with request_scope(task.submitted_by):
+        visible = task.system_id is None or db.scalar(select(System.id).where(System.id == task.system_id))
+    if not enabled or not visible:
+        raise ReviewTaskRunError("REVIEW_ACCESS_REVOKED", "提交账号已停用或系统授权已取消，本次审核未写入。")
+
+
 def _load_task_input(
     session_factory: Callable[[], Session],
     task_id: int,
 ) -> TaskInput:
     with session_factory() as db:
         task = db.get(ReviewTask, task_id)
-        if task is None or task.status != "running":
+        generation = review_recovery.generation()
+        if task is None or task.status != "running" or (generation is not None and task.execution_generation != generation):
             raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务状态不正确。")
+        _check_submitter_access(db, task)
         try:
             payload = json.loads(task.request_payload_json) if task.request_payload_json else {}
         except json.JSONDecodeError as exc:
@@ -163,9 +222,18 @@ def _load_task_input(
 
         source_path = _resolve_source_path(task.source_file_path)
         feedback = json.loads(task.material_feedback_json or "{}")
+        expected_digest = None
+        if task.recovery_json:
+            try:
+                expected_digest = review_recovery.check_inputs(db, task)["zip"]
+            except Exception as exc:
+                raise ReviewTaskRunError("REVIEW_INPUT_CHANGED", "材料基准或审核配置已变更，请重新提交。") from exc
         return TaskInput(
+            generation=task.execution_generation,
+            expected_digest=expected_digest,
             material_preflight=feedback.get("material_preflight"),
             incremental=feedback.get("incremental") is True,
+            policy=feedback.get("evidence_policy"),
             id=task.id,
             task_type=task.task_type,
             system_id=task.system_id,
@@ -261,6 +329,8 @@ def _calculate(
         zip_bytes = task.source_path.read_bytes()
     except OSError as exc:
         raise ReviewTaskRunError("REVIEW_SOURCE_FILE_MISSING", "审核材料文件不存在或无法读取。") from exc
+    if task.expected_digest and hashlib.sha256(zip_bytes).hexdigest() != task.expected_digest:
+        raise ReviewTaskRunError("REVIEW_INPUT_CHANGED", "原始材料已变更，请重新提交。")
     if not zip_bytes:
         raise ReviewTaskRunError("REVIEW_SOURCE_FILE_MISSING", "审核材料文件为空。")
 
@@ -352,8 +422,9 @@ def _persist_result(
         begin_write(db)
         try:
             task = db.get(ReviewTask, task_input.id)
-            if task is None or task.status != "running":
+            if task is None or task.status != "running" or task.execution_generation != task_input.generation:
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务状态已发生变化。")
+            _check_submitter_access(db, task)
             if (task.task_type, task.system_id, task.base_run_id) != (task_input.task_type, task_input.system_id, task_input.base_run_id):
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务参数已发生变化。")
             if (task.requested_domain, task.previous_domain, task.requested_review_domain, task.previous_review_domain) != (task_input.requested_domain, task_input.previous_domain, task_input.requested_review_domain, task_input.previous_review_domain):
@@ -377,6 +448,7 @@ def _persist_result(
                     task_input.source_file_name,
                     task_input.source_file_size,
                     prepared=prepared,
+                    owner_username=task.submitted_by,
                 )
                 # This may be an older queued task, or the selection may have
                 # changed during a long review. Never redirect an old approval.
@@ -489,6 +561,11 @@ def _persist_result(
             item_count = run_item_count(run)
             if item_count is not None:
                 task.completed_items = task.total_items = item_count
+            if result.get("evidence_review"):
+                feedback = json.loads(task.material_feedback_json or "{}")
+                feedback["evidence_review"] = result["evidence_review"]
+                task.material_feedback_json = json.dumps(feedback, ensure_ascii=False)
+            task.recovery_json = None
             task.status = "succeeded"
             task.phase = "completed"
             task.phase_label = "审核完成"

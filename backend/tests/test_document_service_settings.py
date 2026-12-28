@@ -222,6 +222,29 @@ def _probe(client, mode, **payload):
     return client.post(f"{GROUP}/test", json={"probe": "document_service", "mode": mode, **payload}, headers=HEADERS)
 
 
+def test_reading_preferences_are_independent_of_service_binding(sessions, app, tmp_path):
+    from test_document_service_client import service, response, REQUEST_ID, TOKEN
+    application, client = app
+    caps = {"protocol_version": "1.0", "request_id": REQUEST_ID, "formats": ["xlsx"],
+            "limits": {"reading_columns": 128}, "codecs": {"encode": ["png"]}}
+    with service(response(caps)) as (url, requests):
+        env = tmp_path / ".env"
+        _file(env, url, TOKEN)
+        runtime = SettingsRuntime(sessions, env, {"SETTINGS_ENCRYPTION_KEY": KEY})
+        application.state.runtime_settings = runtime
+        group = _group(client.get(ROOT))
+        changes = {"READING_COLUMNS": _set(20), "READING_IMAGES": _set(False)}
+        result = client.patch(GROUP, json=_changes(group, changes), headers=HEADERS)
+        assert result.status_code == 200, result.text
+        assert runtime.live()["READING_COLUMNS"] == 20 and runtime.live()["READING_IMAGES"] is False
+        assert runtime.live()[TOKEN_FIELD] == TOKEN
+        settings_router._probe_clients.clear()
+        probe = client.get(f"{ROOT}/reading-capabilities")
+        assert probe.status_code == 200 and probe.json()["supported"], probe.text
+        assert probe.json()["limits"] == {"reading_columns": 128}
+        assert len(requests) == 1 and TOKEN not in probe.text
+
+
 def test_compose_web_overrides_survive_restart_and_restore_as_pair(sessions, app, tmp_path):
     application, client = app
     env = tmp_path / ".env"

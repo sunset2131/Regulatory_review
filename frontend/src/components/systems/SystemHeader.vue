@@ -112,7 +112,7 @@
               <RotateCcw data-icon="inline-start" /> 复审未通过项
             </Button>
             <Button type="button" variant="outline" :disabled="busy || fullReviewDisabled" :title="fullReviewTitle" @click="$emit('full-review')">
-              <RefreshCw data-icon="inline-start" /> 重新完整审核
+              <RefreshCw data-icon="inline-start" /> {{ FULL_REVIEW_ACTION_LABEL }}
             </Button>
             <Button
               v-if="showRecheck"
@@ -142,7 +142,7 @@ import {
   ArrowLeft, Check, ChevronLeft, ChevronRight, CircleCheck, Pencil, RefreshCw, RotateCcw, ShieldCheck, TriangleAlert, X,
 } from 'lucide-vue-next'
 import {
-  domainLabel, formatDate, formatPercent, formatScore, overallCoverage, overallScore, reviewDomainLabel, reviewTypeText,
+  FULL_REVIEW_ACTION_LABEL, domainLabel, formatDate, formatPercent, formatScore, overallCoverage, overallScore, reviewDomainLabel, reviewTypeText,
 } from '../../lib/format'
 
 const props = defineProps({

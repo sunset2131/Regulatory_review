@@ -73,7 +73,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
-  changeAdminPassword, fetchAuthSession, loginAdmin, logoutAdmin, observeBusinessAuthFailure,
+  changeAdminPassword, fetchAuthSession, loginAdmin, logoutAdmin, observeBusinessAuthFailure, setDisplayedAccount,
 } from '../../api'
 import AuthForm from './AuthForm.vue'
 import { useDialogKeys } from '../../composables/useModalFocus'
@@ -131,6 +131,13 @@ function setTransientAuthError(message) {
 
 function applySession(session, { previous = state.value, expiredNotice = true, customNotice = '', customTone = 'info' } = {}) {
   if (!states.includes(session?.state)) throw new Error('Invalid session response')
+  // A previous session can leave the address on /settings, including under a proxy prefix.
+  // Preserve a deliberate refresh of the current session, but never inherit another login's page.
+  const entering = previous === 'anonymous' || previous === 'password_change_required'
+    || (previous === 'authenticated' && username.value !== session.username)
+  if (entering && session.state === 'authenticated' && /\/settings\/?$/.test(location.pathname)) {
+    window.history.replaceState(null, '', location.pathname.replace(/settings\/?$/, ''))
+  }
   if (session.state !== previous || (session.username || 'admin') !== username.value) {
     changingPassword.value = false
     clearFormError()
@@ -154,6 +161,7 @@ function applySession(session, { previous = state.value, expiredNotice = true, c
   }
   state.value = session.state
   username.value = session.username || 'admin'
+  setDisplayedAccount(session.state === 'authenticated' ? username.value : null)
   checkError.value = ''
   checkingReturn.value = false
 }

@@ -400,7 +400,7 @@ function settingsError(error, fallback) {
   return { message: message || fallback, fields, code: detail?.code, conflict: error.response?.status === 409 }
 }
 
-export function useSettings(groupKey) {
+export function useSettings(groupKey, viewer = false) {
   const settings = ref(null)
   const group = computed(() => settings.value?.groups.find((item) => item.key === groupKey.value))
   const drafts = ref({})
@@ -481,6 +481,7 @@ export function useSettings(groupKey) {
       loadError.value = ''
       const replacingConflict = saveError.value?.conflict
       const data = await fetchSettings(signal)
+      if (viewer && data?.read_only !== true) throw new Error('账号权限已变化，请重新登录。')
       if (signal.aborted) return
       settings.value = data
       reloadError.value = null

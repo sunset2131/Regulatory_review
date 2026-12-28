@@ -6,6 +6,7 @@ import re
 import json
 import logging
 import threading
+from services.material_trace import record
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
@@ -169,6 +170,8 @@ class MaterialIndex:
                 if request_budget[0] <= 0:
                     break
                 try:
+                    trace = record("request", "classify", None,
+                                   [(b["file"], 0, len(b["preview"]), False) for b in batch], 500)
                     response = create_chat_completion(messages=[
                         {"role": "system", "content": '将文档内容块多标签分类。返回 {"blocks":[{"id":0,"categories":["asset_host"],"concrete":true}]}。类别仅 asset_host、interface、account、program、intro、other。介绍性架构/功能/集成段落标 intro；仅有具体清单、配置或部署数据才标 concrete=true。网址不是主机；人名不是账号。混合块可多标签。不要提取实体，不推测未出现的信息。'},
                         {"role": "user", "content": json.dumps(batch, ensure_ascii=False)},
@@ -181,6 +184,7 @@ class MaterialIndex:
                         raise ValueError("incomplete classification")
                     if any(not isinstance(item.get("categories"), list) or not item["categories"] or not set(item["categories"]) <= set(CATEGORY_TERMS) | {"other"} or not isinstance(item.get("concrete"), bool) for item in items):
                         raise ValueError("invalid classification")
+                    record("accepted", trace)
                     return items, None
                 except Exception as exc:
                     logger.warning("classification_retry task_id=%s attempt=%s error_type=%s", os.environ.get("REVIEW_TASK_ID"), _attempt + 1, type(exc).__name__)

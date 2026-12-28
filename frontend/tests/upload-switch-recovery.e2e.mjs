@@ -35,7 +35,7 @@ export default async function uploadSwitchRecovery(page) {
     return true
   } })
   await page.evaluate(key => { sessionStorage[key] = 'restored' }, key)
-  const dialog = page.getByRole('dialog', { name: '重新完整审核' })
+  const dialog = page.getByRole('dialog', { name: '重新完整审核/新增域', exact: true })
   const checklist = page.getByRole('dialog', { name: '继续预审前核对替换范围' })
   const next = button(dialog, '继续预审')
   const confirmed = button(checklist, '确认切换并继续预审')

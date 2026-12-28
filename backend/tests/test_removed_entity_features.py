@@ -49,6 +49,8 @@ class RemovedEntityFeaturesTests(unittest.TestCase):
         with self.Session() as db:
             result = review_store.save_full_review(db, _report())
             run = db.get(ReviewRun, result["run"]["id"])
+            from db.models import SystemGrant
+            db.add(SystemGrant(username="reviewer", system_id=run.system_id))
             legacy = json.loads(run.merged_report_json)
             legacy["extracted_information"] = {"hosts": [{"hostnames": ["legacy-host"]}]}
             stored = json.dumps(legacy, ensure_ascii=False)

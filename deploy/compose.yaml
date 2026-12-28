@@ -58,6 +58,8 @@ services:
       SETTINGS_ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:?Set the browser origin}
       SETTINGS_ALLOWED_CLIENT_CIDRS: ${SETTINGS_ALLOWED_CLIENT_CIDRS:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Use the original settings encryption key on upgrade}
+      REVIEW_RECOVERY_ENABLED: ${REVIEW_RECOVERY_ENABLED:-false}
+      REVIEW_EVIDENCE_MODE: ${REVIEW_EVIDENCE_MODE:-observe}
       DATABASE_URL: ${DATABASE_URL:?Set external PostgreSQL connection}
       EVIDENCE_MARKDOWN_ENABLED: ${EVIDENCE_MARKDOWN_ENABLED:-true}
       PLATFORM_ENV_FILE: /app/settings/.env
@@ -93,7 +95,7 @@ services:
 
   document-service:
     <<: *platform
-    image: ${DOCUMENT_SERVICE_IMAGE:-document-processing-service:offline-review-aa57d2e90b5c}
+    image: ${DOCUMENT_SERVICE_IMAGE:-document-processing-service:1.2.0-545ec6c0068f}
     cpus: 2
     mem_limit: 2g
     pids_limit: 128

@@ -28,7 +28,7 @@
               <Badge v-if="task.progress?.phaseLabel" variant="secondary">{{ task.progress.phaseLabel }}</Badge>
             </div>
             <p class="break-all text-xs leading-5 text-muted-foreground">
-              {{ taskTypeText(task.task_type, task.incremental) }} · 任务 #{{ task.id }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template>
+              {{ taskTypeText(task.task_type, task.incremental) }} · 任务 #{{ task.id }}<template v-if="task.recovered"> · 中断后已恢复</template><template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template>
               <template v-if="task.source_file_name"> · {{ task.source_file_name }}</template>
             </p>
           </ItemContent>
@@ -85,8 +85,9 @@
               <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <span class="break-all font-semibold">{{ task.system_display_name || task.requested_system_name || taskTargetText(task) }}</span>
                 <span class="num text-xs text-muted-foreground">#{{ task.id }}</span>
-                <Badge :variant="task.status === 'failed' ? 'bad' : 'neutral'">
-                  {{ task.status === 'failed' ? '处理失败' : '处理完成' }}
+                <Badge v-if="task.recovered" variant="secondary">中断后已恢复</Badge>
+                <Badge :variant="task.pending ? 'warning' : task.status === 'failed' ? 'bad' : 'neutral'">
+                  {{ task.pending ? '待核对' : task.status === 'failed' ? '处理失败' : '处理完成' }}
                 </Badge>
                 <p v-if="task.status === 'failed'" :id="'task-error-' + task.id"
                   class="min-w-0 text-xs leading-5 text-secondary-foreground [overflow-wrap:anywhere] sm:text-[0.8125rem]"
@@ -125,6 +126,9 @@
               复制失败，请选中错误内容手动复制。
             </p>
           </div>
+          <MaterialNotice v-if="task.evidence_review" :evidence="task.evidence_review" :partial="task.task_type === 'recheck'"
+            :context="task.source_file_name" :issues="task.evidence_review.issues" :total="task.evidence_review.total" />
+          <MaterialTrace v-if="task.material_trace" :summary="task.material_trace" :task-id="task.id" />
           <MaterialNotice :context="task.source_file_name" :issues="task.material_preflight?.issues" />
           <MaterialNotice v-if="task.status === 'failed'" final :context="task.source_file_name" :issues="task.final_findings" :total="task.final_findings_total" />
           <Alert v-if="task.contact_notice" role="status">
@@ -146,6 +150,7 @@
 </template>
 
 <script setup>
+import MaterialTrace from '../tasks/MaterialTrace.vue'
 import MaterialNotice from '../tasks/MaterialNotice.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -182,6 +187,7 @@ const expandedErrors = reactive(new Set())
 const terminal = computed(() =>
   props.recentTasks.filter(task => task.status === 'succeeded' || task.status === 'failed').map(task => ({
     ...task,
+    pending: task.error_code === 'MATERIAL_EVIDENCE_UNRESOLVED',
     errorText: String(task.error_message || '审核失败。'),
     longError: task.status === 'failed' && isLongError(task.error_message),
     score: task.status === 'succeeded' ? scoreValue(task.average_score) : null,
@@ -192,17 +198,19 @@ const terminal = computed(() =>
 )
 
 const succeededCount = computed(() => terminal.value.filter((task) => task.status === 'succeeded').length)
-const failedCount = computed(() => terminal.value.filter((task) => task.status === 'failed').length)
+const pendingCount = computed(() => terminal.value.filter(task => task.pending).length)
+const failedCount = computed(() => terminal.value.filter(task => task.status === 'failed' && !task.pending).length)
 
 const terminalTabs = computed(() => [
   { value: 'all', label: '全部', count: terminal.value.length },
   { value: 'succeeded', label: '处理完成', count: succeededCount.value },
+  ...(pendingCount.value || terminalFilter.value === 'pending' ? [{ value: 'pending', label: '待核对', count: pendingCount.value }] : []),
   { value: 'failed', label: '处理失败', count: failedCount.value },
 ])
 
 const filteredTerminal = computed(() => {
   if (terminalFilter.value === 'all') return terminal.value
-  return terminal.value.filter((task) => task.status === terminalFilter.value)
+  return terminal.value.filter(task => (task.pending ? 'pending' : task.status) === terminalFilter.value)
 })
 
 const terminalSubtitle = computed(() => {

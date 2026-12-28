@@ -69,7 +69,7 @@ async function run(suite) {
   page.setDefaultTimeout(12000)
   const started = Date.now()
   try {
-    await test(page, prefix, output)
+    await test(page, prefix, output, suite.file === 'evidence-drawer.e2e.js' ? (await import('./reading-fixture.mjs')).readingFixture : undefined)
     if (errors.length) throw new Error(errors.join('\n'))
     console.log('PASS', name, Math.round((Date.now() - started) / 100) / 10 + 's')
   } catch (error) {

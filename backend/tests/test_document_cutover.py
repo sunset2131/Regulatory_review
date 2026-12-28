@@ -38,8 +38,7 @@ def test_new_catalog():
 # Start at the reversible boundary. The later search retirement explicitly forbids downgrade.
 @pytest.mark.parametrize("sessions", ["20261212_01"], indirect=True)
 @pytest.mark.parametrize("existing", [None, {}, {ENCODING: "big5"}])
-def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_path, existing):
-    application, client = app
+def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, request, tmp_path, existing):
     engine = sessions.kw["bind"]
     service = "http://document-service:8000"
     credential = store.encrypt_value(DOCUMENT_CREDENTIAL, json.dumps({"url": service, "token": "web-test-token"}), KEY)
@@ -67,6 +66,22 @@ def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_pa
     assert rows["review"]["values_json"][ENCODING] == expected
     if existing is not None:
         assert rows["review"]["values_json"]["MAX_TEXT_LENGTH"] == 3500
+    # Exercise the historical boundary before starting the current authentication layer.
+    with engine.begin() as connection:
+        _transition(connection, down=True)
+        assert connection.scalar(select(groups.c.values_json).where(groups.c.key == "document_tools"))[ENCODING] == expected
+        _transition(connection)
+    # A restored file setting must also stay absent when downgrading.
+    with engine.connect() as connection, connection.begin() as tx:
+        values = dict(rows["review"]["values_json"])
+        values.pop(ENCODING)
+        connection.execute(groups.update().where(groups.c.key == "review").values(values_json=values))
+        _transition(connection, down=True)
+        assert ENCODING not in connection.scalar(select(groups.c.values_json).where(groups.c.key == "document_tools"))
+        tx.rollback()
+    upgrade_schema(engine)
+    upgrade_schema(engine)
+    application, client = request.getfixturevalue("app")
     path = tmp_path / ".env"
     path.write_text("ZIP_FILENAME_ENCODING=utf-8\n", encoding="utf8")
     process = {"SETTINGS_ENCRYPTION_KEY": KEY}
@@ -87,9 +102,3 @@ def test_encoding_cutover_is_atomic_and_preserves_bindings(sessions, app, tmp_pa
     assert client.patch(url, headers=HEADERS, json=restore).status_code == 200
     assert client.patch(url, headers=HEADERS, json=restore).status_code == 409
     assert SettingsRuntime(sessions, path, process).live()[ENCODING] == "utf-8"
-    with engine.begin() as connection:
-        _transition(connection, down=True)
-        assert ENCODING not in connection.scalar(select(groups.c.values_json).where(groups.c.key == "document_tools"))
-        _transition(connection)
-    upgrade_schema(engine)
-    upgrade_schema(engine)

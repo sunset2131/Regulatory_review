@@ -137,7 +137,7 @@ def sanitize_os_account_workbooks(extract_dir: str) -> None:
                 with open(path, "wb") as target:
                     target.write(sanitized)
             except Exception:
-                logger.warning("OS 账号清单密码列脱敏失败，已从审核材料索引排除: %s", filename)
+                logger.warning("OS 账号清单密码列脱敏失败，已从审核材料索引排除")
                 os.remove(path)
 
 
@@ -191,7 +191,7 @@ def _fix_filename(member: zipfile.ZipInfo) -> str:
         return member.filename.encode("cp437").decode(setting("ZIP_FILENAME_ENCODING", ZIP_FILENAME_ENCODING))
     except (UnicodeDecodeError, UnicodeEncodeError, LookupError):
         # 恢复失败，返回原始文件名
-        logger.debug(f"文件名编码恢复失败，使用原始名称: {member.filename}")
+        logger.debug("文件名编码恢复失败，使用原始名称")
         return member.filename
 
 
@@ -224,13 +224,18 @@ def extract_and_filter(zip_bytes: bytes) -> str:
         skipped = 0
         zip_metadata = {}
 
-        for member in members:
+        from services.material_trace import record
+        from .doc_parser import optional_filing_placeholder
+        for ordinal, member in enumerate(members, 1):
             # 修复中文文件名编码
             filename = _fix_filename(member).replace("\\", "/")
 
+            if not member.is_dir() and not filename.endswith("/"):
+                record("member", ordinal, filename, member.file_size, _should_ignore(filename),
+                       is_legacy_office_file(filename), not member.file_size and optional_filing_placeholder(PurePosixPath(filename)))
             # 过滤临时文件和系统文件
             if _should_ignore(filename.replace("\\", "/")) or (not member.is_dir() and is_legacy_office_file(filename)):
-                logger.info(f"已过滤: {filename}")
+                logger.info("已过滤 ZIP 成员 %s", ordinal)
                 skipped += 1
                 continue
 

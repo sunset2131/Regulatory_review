@@ -69,7 +69,7 @@
                   v-model="account"
                   class="h-11 w-full pl-10 max-sm:text-base"
                   name="username"
-                  placeholder="请输入管理员账号"
+                  placeholder="请输入账号"
                   autocomplete="username"
                   autocapitalize="none"
                   spellcheck="false"
@@ -221,7 +221,7 @@ const fieldError = ref(null)
 const title = computed(() => ({
   login: '登录工作台',
   initial: '设置新密码',
-  change: '修改管理员密码',
+  change: '修改登录密码',
 })[props.mode])
 
 const subtitle = computed(() => ({

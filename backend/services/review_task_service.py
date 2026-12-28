@@ -12,6 +12,9 @@ from sqlalchemy.orm import Session, defer
 from config import REVIEW_MAX_QUEUED_TASKS, setting
 from db.models import ACTIVE_UPLOAD_STATUSES, ReviewRun, ReviewTask, ReviewUpload, System
 from db.transactions import begin_write
+from services import review_recovery
+from services.system_access import restricted, submitter
+from services.evidence_policy import submission_policy
 from services.contact_service import ContactValidationError, validate_contact_selection
 from services.domain_catalog import ReviewDomainError, business_domain, category_fields, normalize_review_domain, stored_review_domain
 from services.system_identity import SystemIdentityError, ensure_new_name, validate_system_name
@@ -184,7 +187,8 @@ def create_review_task(
         if task_type == "new_full":
             request_payload = {"contacts": contacts}
         task = ReviewTask(
-            material_feedback_json=json.dumps({"material_preflight": material_preflight}, ensure_ascii=False) if material_preflight else None,
+            submitted_by=submitter(),
+            material_feedback_json=json.dumps({"material_preflight": material_preflight, "evidence_policy": submission_policy()}, ensure_ascii=False),
             contacts_version=db.get(System, system_id).contacts_version if system_id is not None else None,
             task_type=task_type,
             status="queued",
@@ -208,6 +212,7 @@ def create_review_task(
                 else None
             ),
         )
+        review_recovery.register(task)
         db.add(task)
         db.commit()
         db.refresh(task)
@@ -217,7 +222,7 @@ def create_review_task(
         raise
 
 
-def claim_next_task(session_factory: Callable[[], Session]) -> int | None:
+def claim_next_task(session_factory: Callable[[], Session], *, with_generation=False) -> int | tuple[int, int, float | None] | None:
     """Atomically transition the oldest queued task to running."""
     with session_factory() as db:
         if db.scalar(select(ReviewTask.id).where(ReviewTask.status == "running").limit(1)) is not None:
@@ -244,6 +249,8 @@ def claim_next_task(session_factory: Callable[[], Session]) -> int | None:
                 db.commit()
                 return None
 
+            deadline = review_recovery.claim(task)
+            generation = task.execution_generation
             task.status = "running"
             task.started_at = datetime.utcnow()
             task.phase = "reading_archive"
@@ -257,7 +264,7 @@ def claim_next_task(session_factory: Callable[[], Session]) -> int | None:
             queue_ms = max(0, round((task.started_at - task.created_at).total_seconds() * 1000))
             db.commit()
             logger.info("review_task_claimed task_id=%s queue_ms=%s", task_id, queue_ms)
-            return task_id
+            return (task_id, generation, deadline) if with_generation else task_id
         except Exception:
             db.rollback()
             raise
@@ -268,7 +275,7 @@ def mark_task_failed(
     task_id: int,
     code: str,
     message: str,
-    *, final_findings=None,
+    *, final_findings=None, generation=None,
 ) -> None:
     """Move an active task to failed in its own short transaction."""
     observed = progress_snapshot(task_id)
@@ -278,6 +285,9 @@ def mark_task_failed(
             task = db.get(ReviewTask, task_id)
             if task is None:
                 raise RuntimeError(f"审核任务不存在: {task_id}")
+            if generation is not None and (task.status != "running" or task.execution_generation != generation):
+                db.commit()
+                return
             if task.status in TERMINAL_STATUSES:
                 db.commit()
                 return
@@ -285,6 +295,7 @@ def mark_task_failed(
                 raise RuntimeError(f"审核任务状态不可失败: {task.status}")
             for field, value in observed.items():
                 setattr(task, field, value)
+            task.recovery_json = None
             task.status = "failed"
             task.phase = "failed"
             task.phase_label = "审核失败"
@@ -305,7 +316,7 @@ def mark_task_failed(
 
 
 def recover_interrupted_tasks(session_factory: Callable[[], Session]) -> int:
-    """Fail all tasks whose in-memory execution context was lost."""
+    """Recover verified pre-dispatch work and fail closed for other interrupted tasks."""
     with session_factory() as db:
         _begin_immediate(db)
         try:
@@ -314,13 +325,23 @@ def recover_interrupted_tasks(session_factory: Callable[[], Session]) -> int:
             ).scalars().all()
             now = datetime.utcnow()
             for task in tasks:
+                if task.review_run_id is not None:
+                    task.status, task.phase, task.phase_label = "succeeded", "completed", "审核完成"
+                    task.finished_at = now
+                    task.recovery_json = task.request_payload_json = None
+                    continue
+                if review_recovery.resume(db, task):
+                    continue
+                had_record = bool(task.recovery_json)
+                task.recovery_json = None
                 task.status = "failed"
                 task.phase = "failed"
                 task.phase_label = "审核失败"
                 task.review_run_id = None
                 task.finished_at = now
                 task.error_code = "REVIEW_TASK_INTERRUPTED"
-                task.error_message = "服务重启导致审核任务中断，请重新提交。"
+                task.error_message = ("材料、基准或配置已变更，或恢复次数、时限已用尽，请核对后重新提交。"
+                                      if had_record else "服务重启导致审核任务中断，请重新提交。")
                 task.request_payload_json = None
             db.commit()
             return len(tasks)
@@ -402,11 +423,14 @@ def review_task_to_dict(
     material_action = _material_action(run, task, system)
     feedback = json.loads(task.material_feedback_json or "{}")
     return {
+        **({"evidence_review": feedback["evidence_review"]} if feedback.get("evidence_review") else {}),
+        **({"material_trace": feedback["material_trace"]} if feedback.get("material_trace") else {}),
         **({"material_preflight": feedback["material_preflight"]} if feedback.get("material_preflight") else {}),
         **({"final_findings": feedback["final_findings"], "final_findings_total": feedback.get("final_findings_total")}
            if task.status == "failed" and feedback.get("final_findings") else {}),
         "id": task.id,
         "task_type": task.task_type,
+        **({"recovered": True} if feedback.get("recovered") else {}),
         "incremental": feedback.get("incremental") is True,
         "status": task.status,
         "system_id": task.system_id,
@@ -556,14 +580,15 @@ def _ensure_no_system_activity(db: Session, system_id: int | None, *, exclude_up
     upload_query = upload_query.where(~expired_upload_filter())
     if exclude_upload_id is not None:
         upload_query = upload_query.where(ReviewUpload.id != exclude_upload_id)
-    upload_id = db.scalar(upload_query.limit(1))
+    upload_id = db.scalar(upload_query.limit(1).execution_options(global_reservation=True))
     if upload_id is not None:
-        raise ReviewTaskError(409, "REVIEW_UPLOAD_ALREADY_ACTIVE", "该系统已有未完成的上传会话。", {"upload_id": upload_id})
+        raise ReviewTaskError(409, "REVIEW_UPLOAD_ALREADY_ACTIVE", "该系统已有未完成的上传会话。",
+                              {} if restricted() else {"upload_id": upload_id})
 
 
 def _ensure_queue_capacity(db: Session) -> None:
     queued = db.execute(
-        select(func.count(ReviewTask.id)).where(ReviewTask.status == "queued")
+        select(func.count(ReviewTask.id)).where(ReviewTask.status == "queued").execution_options(global_reservation=True)
     ).scalar_one()
     if int(queued or 0) >= setting("REVIEW_MAX_QUEUED_TASKS", REVIEW_MAX_QUEUED_TASKS):
         raise ReviewTaskError(

@@ -21,7 +21,7 @@
 ```bash
 cd deploy
 docker compose version
-docker image inspect document-processing-service:offline-review-aa57d2e90b5c --format '{{.Id}}'
+docker image inspect document-processing-service:1.2.0-545ec6c0068f --format '{{.Id}}'
 ```
 
 如果显示 `No such image`，先[导入文档服务镜像](operations.md#准备镜像)。本仓库不包含文档服务源码。

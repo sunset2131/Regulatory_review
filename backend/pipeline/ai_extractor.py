@@ -22,6 +22,8 @@ from services.document_service_client import DocumentServiceError
 from services.handover_security import scrub_secret
 
 from .ai_client import create_chat_completion
+from services.material_trace import record
+from services.evidence_policy import clipped
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +175,7 @@ def _excerpt_around_terms(content: str, terms: list[str], limit: int) -> str:
     return prefix + content[start : start + limit] + suffix
 
 
-def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms: dict) -> str:
+def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms: dict, *, ranges=None) -> str:
     text_limit = setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH)
     """在全局截断前优先保留与当前 required_fields 最相关的文档内容。"""
     terms = _collect_priority_terms(required_fields, synonyms)
@@ -203,6 +205,9 @@ def _build_evidence_text(docs: list[dict], required_fields: list[str], synonyms:
         per_doc_limit = min(len(content), 5000, max(1200, remaining))
         excerpt = _excerpt_around_terms(content, terms, per_doc_limit)
         chunk = f"--- {file_name} ---\n{excerpt}"
+        if ranges is not None:
+            start = used + (2 if chunks else 0) + len(chunk) - len(excerpt)
+            ranges.append((doc.get("path"), start, len(excerpt), len(content) > per_doc_limit))
         chunks.append(chunk)
         used += len(chunk) + 2
 
@@ -277,7 +282,17 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
         return {f: _empty_entry() for f in required_fields}
 
     # 拼接文档前先按当前检查项字段相关性排序，避免关键材料被长文档截断挤出上下文。
-    joined = _build_evidence_text(docs, required_fields, synonyms or {})
+    ranges = []
+    joined = _build_evidence_text(docs, required_fields, synonyms or {}, ranges=ranges)
+    item = check_item.get("name", "")
+    selected = {part[0] for part in ranges}
+    for path, start, size, cut in ranges:
+        if cut or start + size > setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH):
+            clipped(item, path)
+    for doc in docs:
+        if doc.get("path") not in selected:
+            clipped(item, doc.get("path"))
+        record("candidate", doc.get("path"), item, doc.get("path") not in selected)
     text, _was_truncated = truncate_text(joined, setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
 
     field_prompt = build_field_prompt(required_fields, synonyms or {})
@@ -294,6 +309,7 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
         if request_budget[0] <= 0:
             break
         try:
+            trace = record("request", "extract", item, ranges, setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
             resp = create_chat_completion(
                 messages=[
                     {
@@ -315,6 +331,7 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
 
         parsed = _parse_ai_json(last_raw)
         if parsed:
+            record("accepted", trace)
             return _normalize_extracted(parsed, required_fields, docs)
 
     # 重试耗尽：降级返回全 not found，不抛异常，保证管道继续

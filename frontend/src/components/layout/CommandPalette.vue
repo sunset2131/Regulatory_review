@@ -145,7 +145,7 @@ const actionDefinitions = [
   { key: 'upload', label: '投递纳管材料', subtitle: '上传 ZIP 发起新系统或复审任务', icon: Plus },
   { key: 'templates', label: '下载材料模板', subtitle: '打开标准交维模板下载弹窗', icon: Download },
   { key: 'refresh', label: '刷新全部数据', subtitle: '重新拉取系统列表、任务与开关状态', icon: RefreshCw },
-  { key: 'change-password', label: '修改管理员密码', subtitle: '更新当前登录账号密码', icon: KeyRound },
+  { key: 'change-password', label: '修改登录密码', subtitle: '更新当前登录账号密码', icon: KeyRound },
 ]
 
 const systemStates = {

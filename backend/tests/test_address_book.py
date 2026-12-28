@@ -51,10 +51,12 @@ class AddressBookTest(unittest.TestCase):
                                  headers={"Origin": "https://testserver"}, cookies={COOKIE: "test-only"})
         self.url = "/api/address-book/contacts"
         with self.Session.begin() as db:
-            system = System(system_key="owner", system_name="测试系统", system_alias="交易平台", normalized_name="测试系统", domain="B")
+            system = System(owner_username="operator", system_key="owner", system_name="测试系统", system_alias="交易平台", normalized_name="测试系统", domain="B")
             db.add(system)
             db.flush()
             self.system_id = system.id
+            from db.models import SystemGrant
+            db.add(SystemGrant(username="reviewer", system_id=system.id))
         self.group = f"/api/systems/{self.system_id}/contacts"
 
     def tearDown(self):

@@ -735,6 +735,45 @@ class SourceEvidenceTest(unittest.TestCase):
             self.assertEqual(client.get(url).status_code, 401)
             self.assertEqual(len(requests), 2)
 
+    def test_reading_package_route_requires_current_access(self):
+        import contextlib
+        import main
+        from fastapi.testclient import TestClient
+        from services.authentication import Session
+        from test_document_service_client import service, response, values, REQUEST_ID
+        from test_reading_package import sample
+
+        archive = self.archive_dir / "example.zip"
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr("folder/safe.txt", "ok")
+        run_id, item_id = self._save_full(archive, "folder/safe.txt", "ok")
+        path = f"/api/review-runs/{run_id}/items/{item_id}/evidence"
+        auth = Session("fixture", False, username="reviewer")
+        caps = {"protocol_version": "1.0", "request_id": REQUEST_ID, "formats": ["txt"], "limits": {}, "codecs": {}}
+        pair = [response(caps), response(sample(), media_type="application/zip")]
+        with (
+            service(*pair, *pair) as (endpoint, requests),
+            contextlib.closing(TestClient(main.app)) as client,
+            settings_scope(values(endpoint)),
+            patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
+            patch.object(main, "SessionLocal", self.Session),
+            patch("auth_router.auth.read_session", return_value=auth) as read_session,
+        ):
+            client.cookies.set("review_session", "fixture")
+            row_id = client.get(path).json()["evidences"][0]["id"]
+            url = f"{path}/{row_id}/markdown?reading=1"
+            self.assertEqual(client.get(url + "&sheet=test&range=invalid").status_code, 400)
+            result = client.get(url)
+            self.assertEqual(result.status_code, 200, result.content[:128])
+            self.assertEqual(result.headers["X-Reading-Source"], f"{run_id}/{item_id}/{row_id}/{run_id}")
+            self.assertEqual(result.headers["Cache-Control"], "no-store")
+            self.assertEqual(result.headers["X-Reading-Request-ID"], REQUEST_ID)
+            with zipfile.ZipFile(io.BytesIO(result.content)) as z:
+                self.assertEqual(z.read("document.md"), b"ok")
+            read_session.side_effect = [auth, auth, None]
+            self.assertEqual(client.get(url).status_code, 401)
+            self.assertEqual(len(requests), 4)
+
     def test_markdown_refuses_hidden_sensitive_path_and_ambiguous_origin(self):
         from services.evidence_markdown import _prepare_file
         archive = self.archive_dir / "test.zip"
@@ -1098,6 +1137,49 @@ class SourceEvidenceTest(unittest.TestCase):
                 with fitz.open(stream=response.content, filetype="pdf") as pdf:
                     self.assertIn("Sample Word" if row["path"].endswith(".docx") else "Sample Excel", pdf[0].get_text())
 
+    def test_live_reading_materials_with_ranges(self):
+        import contextlib
+        import os
+        import main
+        from fastapi.testclient import TestClient
+        from services.authentication import Session
+        from test_document_service_client import values
+
+        endpoint = os.environ.get("TEST_READING_SERVICE_URL")
+        token = os.environ.get("TEST_DOCUMENT_SERVICE_TOKEN")
+        if not endpoint or not token:
+            self.skipTest("需要支持图文阅读的独立文档服务")
+        archive = self.archive_dir / "book.zip"
+        sheet = Workbook()
+        sheet.active.title = "清单"
+        sheet.active.append(["第一列", "第二列"])
+        sheet.active.append(["样例", "原始值"])
+        stream = io.BytesIO()
+        sheet.save(stream)
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("package/2.统一服务台/example.xlsx", stream.getvalue())
+        run_id, item_id = self._save_full(archive, "", "")
+        url = f"/api/review-runs/{run_id}/items/{item_id}/materials"
+        with (
+            contextlib.closing(TestClient(main.app)) as client,
+            settings_scope({**values(endpoint, token), "READING_COLUMNS": 1}),
+            patch.object(source_evidence, "UPLOAD_DIR", self.upload_dir),
+            patch.object(main, "SessionLocal", self.Session),
+            patch("auth_router.auth.read_session", return_value=Session("fixture", False, username="reviewer")),
+        ):
+            client.cookies.set("review_session", "fixture")
+            row, = client.get(url).json()["materials"]
+            path = f"{url}/{row['id']}/markdown"
+            for ref in ("A1:A2", "B1:B2"):
+                args = {} if ref == "A1:A2" else {"sheet": "清单", "range": ref}
+                response = client.get(path, params={"reading": 1, **args})
+                self.assertEqual(response.status_code, 200, response.content[:128])
+                with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+                    manifest = json.loads(z.read("manifest.json"))
+                self.assertEqual(response.headers["X-Reading-Request-ID"], manifest["request_id"])
+                self.assertEqual(response.headers["X-Reading-Source"], f"{run_id}/{item_id}/{row['id']}/{run_id}")
+                self.assertEqual(manifest["sheets"][0]["actual_range"], ref)
+
     def test_materials_ambiguous_short_reference_and_colliding_folders(self):
         from services import item_materials
         archive = self.archive_dir / "base.zip"
@@ -1175,6 +1257,7 @@ class SourceEvidenceTest(unittest.TestCase):
             return run.id, db.query(ReviewItem).filter_by(run_id=run.id).one().id
 
     def _add_task(self, db, run, archive_name, *, base_run_id=None):
+        db.get(System, run.system_id).owner_username = "reviewer"
         db.add(ReviewTask(
             task_type="recheck" if run.review_type == "recheck" else "new_full",
             status="succeeded", system_id=run.system_id, review_run_id=run.id, base_run_id=base_run_id,

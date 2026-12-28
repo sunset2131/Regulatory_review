@@ -54,6 +54,11 @@ def _event_queries(system_id=None, category=None, processing_status=None, review
         .outerjoin(System, System.id == ReviewTask.system_id)
         .where(ReviewTask.review_run_id.is_(None))
     )
+    # Candidate windows also use Core UNION / counts, before loading ORM rows.
+    from services.system_access import restricted, system_ids, task_filter
+    if restricted():
+        run_query = run_query.where(ReviewRun.system_id.in_(system_ids()))
+        task_query = task_query.where(task_filter())
     if system_id is not None:
         run_query = run_query.where(ReviewRun.system_id == system_id)
         task_query = task_query.where(ReviewTask.system_id == system_id)

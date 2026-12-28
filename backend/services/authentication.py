@@ -97,7 +97,7 @@ def _read_session(db, digest):
         return None
     row = db.execute(
         select(accounts.c.must_change_password, accounts.c.username).join(sessions).where(
-            sessions.c.digest == digest, sessions.c.expires_at > datetime.now(UTC),
+            sessions.c.digest == digest, sessions.c.expires_at > datetime.now(UTC), accounts.c.enabled.is_(True),
         )
     ).one_or_none()
     return Session(digest, row.must_change_password, row.username) if row else None
@@ -120,7 +120,7 @@ def initialize_admin(session_factory):
 
 
 def create_admin(session_factory, username, password, confirmation):
-    """Provision an activated administrator from the server terminal only."""
+    """Provision an ordinary login. Only the reserved admin is a superuser."""
     if username == ADMIN:
         raise AuthError(409, "AUTH_ADMIN_RESERVED", "默认管理员仅可通过 init 初始化。")
     if not _USERNAME_PATTERN.fullmatch(username):
@@ -146,7 +146,7 @@ def reset_admin(session_factory, password, confirmation, *, username=ADMIN):
     with session_factory.begin() as db:
         account = _account(db, username)
         if account is None:
-            raise AuthError(409, "AUTH_NOT_INITIALIZED", "指定管理员不存在。")
+            raise AuthError(409, "AUTH_NOT_INITIALIZED", "指定账号不存在。")
         if _matches(password, account["password_hash"]):
             raise AuthError(422, "AUTH_PASSWORD_REUSED", "临时密码须与当前密码不同。")
         _replace_password(db, username, password, temporary=True)
@@ -156,7 +156,7 @@ def login(session_factory, username, password, *, local, previous):
     with session_factory.begin() as db:
         account = _account(db, username) if _USERNAME_PATTERN.fullmatch(username) else None
         matches = _matches(password, account["password_hash"] if account else _DUMMY_HASH)
-        if not account or not matches:
+        if not account or not account["enabled"] or not matches:
             raise invalid_credentials()
         limited = account["must_change_password"]
         if limited and not local:

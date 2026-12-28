@@ -189,6 +189,7 @@
 
             <SettingsView
               v-else-if="activeNav === 'settings'"
+              :viewer="appProps.username !== 'admin'"
               :group-key="settingsGroup"
               @select-group="selectSettingsGroup"
               @dirty="settingsDirty = $event"
@@ -580,7 +581,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
+import { preferenceKey, readingPreferences } from './lib/readingPreferences'
 import { useSystemRegister } from './composables/useSystemRegister'
 import { useWorkbench } from './composables/useWorkbench'
 import { matchesFailedDomain } from './components/overview/workbench'
@@ -628,6 +630,10 @@ const appProps = defineProps({
   interactionPaused: { type: Boolean, default: false },
   username: { type: String, default: 'admin' },
 })
+const readerStorage = readingPreferences(appProps.username)
+const preferences = reactive(readerStorage.load())
+provide(preferenceKey, preferences)
+watch(preferences, readerStorage.save)
 const workspace = ref(null)
 const emit = defineEmits(['change-password', 'logout'])
 

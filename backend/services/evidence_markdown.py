@@ -12,6 +12,8 @@ from threading import BoundedSemaphore
 from config import REVIEW_MAX_UPLOAD_BYTES, document_service_settings, setting, settings_values
 from services import document_service_client as client
 from services import source_evidence as evidence
+from services import reading_package
+from services.runtime_settings.catalog import READING_FIELDS
 from services.process_control import OwnedProcess
 from services.runtime_settings.document_service_settings import DOCUMENT_SERVICE_FIELDS, SNAPSHOT_KEYS
 from services.source_evidence import EvidencePreviewError as ReadingError
@@ -109,6 +111,8 @@ def run_markdown_worker(workspace: Path, deadline: float):
     try:
         source = json.loads((workspace / "source.json").read_text(encoding="utf-8"))
         comparison = source.get("comparison")
+        enhanced = source.get("enhanced")
+        window = source.get("window")
         source = evidence.EvidencePreviewSource(Path(source["archive"]), source["path"], "", source["exact_path"],
                                                 source.get("stamp"), source.get("identity"))
 
@@ -125,7 +129,22 @@ def run_markdown_worker(workspace: Path, deadline: float):
             else:
                 path, name = _prepare_file(source, workspace, deadline)
                 gate(0)
-                result = _parse(path, name, deadline)
+                package = None
+                if enhanced and settings_values().get("READING_ENABLED", True):
+                    try:
+                        package = reading_package.read(path, document_service_settings(), _remaining(deadline), window)
+                    except client.DocumentServiceError as exc:
+                        if exc.code in {"DOCUMENT_SERVICE_ADMISSION_BUSY", "CALLER_BUSY", "SERVICE_BUSY"}:
+                            raise _busy(exc.request_id) from None
+                        if exc.code == "RESULT_LIMIT_EXCEEDED":
+                            raise ReadingError("reading_limit", "图文包过大，请缩小表格读取范围或改用纯文字。") from None
+                        raise evidence._service_preview_error(exc, path) from None
+                if package:
+                    data, request_id = package
+                    (workspace / "reading.zip").write_bytes(data)
+                    result = {"package": True, "request_id": request_id}
+                else:
+                    result = _parse(path, name, deadline)
         except (OSError, zipfile.BadZipFile):
             raise ReadingError("archive_missing", "原始档案不可读。") from None
     except ReadingError as exc:
@@ -133,18 +152,18 @@ def run_markdown_worker(workspace: Path, deadline: float):
     (workspace / "result.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
 
 
-def read_in_worker(source, deadline, cancelled, authorize, *, comparison=None):
+def read_in_worker(source, deadline, cancelled, authorize, *, comparison=None, enhanced=False, window=None):
     if not _slot.acquire(blocking=False):
         raise _busy()
     try:
         snapshot = {k: v for k, v in settings_values().items() if k in evidence.PREVIEW_SETTINGS}
-        keys = DOCUMENT_SERVICE_FIELDS | SNAPSHOT_KEYS
+        keys = DOCUMENT_SERVICE_FIELDS | SNAPSHOT_KEYS | (READING_FIELDS if enhanced else set())
         snapshot.update({k: v for k, v in document_service_settings().items() if k in keys})
         with evidence._preview_workspace("review-read-") as workspace:
             (workspace / "source.json").write_text(json.dumps({
                 "archive": str(source.archive), "path": source.path, "exact_path": source.exact_path,
                 "stamp": source.stamp, "identity": source.identity,
-                "comparison": comparison,
+                "comparison": comparison, "enhanced": enhanced, "window": window,
             }), encoding="utf-8")
             with OwnedProcess("evidence-markdown", [str(workspace), str(deadline)], settings=snapshot,
                               input_timeout=min(10, _remaining(deadline))) as process:
@@ -178,6 +197,11 @@ def read_in_worker(source, deadline, cancelled, authorize, *, comparison=None):
                     raise ValueError()
             elif not authorized or not client._trusted_id(result["request_id"]):
                 raise ValueError()
+            if enhanced and result.get("package"):
+                package = workspace / "reading.zip"
+                if package.stat().st_size > reading_package.MAX_PACKAGE:
+                    raise ValueError()
+                result["package"] = package.read_bytes()
             authorize()
             _remaining(deadline)
             return result

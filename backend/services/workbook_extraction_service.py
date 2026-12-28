@@ -146,6 +146,9 @@ def extract_workbooks(archive_bytes: bytes, domain: str, *, new_review=False) ->
                 if name is not None:
                     normalized.append((name, info))
             result = {}
+            from services.material_trace import record
+            ordinals = {id(member): i for i, member in enumerate(members, 1)}
+            sources = {}
             for kind, expected in templates.items():
                 candidates = [(workbook_candidates(name, family, kind), info) for name, info in normalized]
                 matches = [(version, info) for version, info in candidates if version]
@@ -156,6 +159,7 @@ def extract_workbooks(archive_bytes: bytes, domain: str, *, new_review=False) ->
                 if not matches:
                     result[kind] = {"status": "missing", "source_file": expected}
                     continue
+                sources[kind] = [ordinals[id(member)] for _, member in matches]
                 if len(matches) > 1:
                     result[kind] = _failed("WORKBOOK_AMBIGUOUS", "压缩包内存在多个匹配的标准清单。", "ambiguous", expected)
                     continue
@@ -174,6 +178,8 @@ def extract_workbooks(archive_bytes: bytes, domain: str, *, new_review=False) ->
                 except Exception:
                     logger.info("标准工作簿解析失败: type=%s", kind)
                     result[kind] = _failed("WORKBOOK_INVALID", "标准清单格式无效或无法解析。", source_file=expected)
+            for kind, indices in sources.items():
+                record("workbook", kind, indices, result[kind])
             return result
     except WorkbookExtractionError as exc:
         return {kind: _failed(exc.code, exc.message) for kind in templates}

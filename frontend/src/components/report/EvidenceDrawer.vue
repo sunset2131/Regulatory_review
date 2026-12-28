@@ -9,10 +9,11 @@
       :aria-label="`${item?.item_name || '检查项'}源文件`"
       tabindex="-1"
     >
-      <header class="flex shrink-0 flex-wrap items-center gap-2 border-b border-[color:var(--color-hair)] px-3 py-2 sm:px-5">
+      <header :class="{ 'reader-focused': focused }" class="flex shrink-0 flex-wrap items-center gap-2 border-b border-[color:var(--color-hair)] px-3 py-2 sm:px-5">
         <Button
           type="button"
           variant="outline"
+          v-show="!focused"
           aria-controls="reader-materials"
           :aria-expanded="listOpen"
           aria-label="材料列表"
@@ -21,32 +22,39 @@
         >
           <PanelLeft data-icon="inline-start" aria-hidden="true" />材料
         </Button>
-        <div class="min-w-0 flex-1 max-sm:contents">
-          <div class="flex min-w-0 flex-1 items-baseline gap-2 max-sm:block">
+        <div class="min-w-0 flex-1" :class="{ 'max-sm:contents': !focused }">
+          <div v-show="!focused" class="flex min-w-0 flex-1 items-baseline gap-2 max-sm:block">
             <h2 class="min-w-0 truncate text-base font-semibold" :title="item?.item_name">{{ item?.item_name || '未命名检查项' }}</h2>
             <span v-if="runId" class="shrink-0 text-xs text-[color:var(--color-muted)]" :title="`记录 ID #${runId}`"><span class="max-sm:sr-only">检查项所属</span>轮次 {{ itemRoundText }}</span>
           </div>
           <p data-reader-title class="truncate text-xs text-[color:var(--color-muted)] max-sm:order-last max-sm:w-full" :title="previewTitle">{{ previewTitle || '源文件预览' }}</p>
         </div>
         <ReaderModes
-          v-if="activeRow"
+          v-if="activeRow && !focused"
           class="max-md:order-last max-md:w-full"
           v-bind="availableModes(activeRow, activeKind)"
           @choose="chooseMode(activeRow, activeKind, $event)"
         />
         <Button
           type="button" variant="ghost" class="max-sm:min-w-11"
+          v-show="!focused"
           aria-label="审核说明" title="审核说明"
           :aria-expanded="reasonOpen" aria-controls="reader-reason" @click="reasonOpen = !reasonOpen"
         >
           <Info data-icon="inline-start" aria-hidden="true" /><span class="hidden sm:inline">审核说明</span>
         </Button>
-        <Button type="button" variant="ghost" size="icon" aria-label="关闭" title="关闭阅读器" @click="close">
+        <Button v-if="viewMode === 'markdown'" ref="focusButton" type="button" variant="outline" class="reader-expand max-sm:min-w-11"
+          :aria-label="focused ? '退出全屏' : '全屏阅读'" :title="focused ? '退出全屏 (Esc)' : '全屏阅读'"
+          :aria-pressed="focused" @click="toggleFocus">
+          <component :is="focused ? Minimize2 : Maximize2" data-icon="inline-start" aria-hidden="true" />
+          <span :class="{ 'max-sm:sr-only': !focused }">{{ focused ? '退出全屏' : '全屏阅读' }}</span>
+        </Button>
+        <Button v-show="!focused" type="button" variant="ghost" size="icon" aria-label="关闭" title="关闭阅读器" @click="close">
           <X data-icon="inline-start" aria-hidden="true" />
         </Button>
       </header>
       <div
-        v-if="reasonOpen" id="reader-reason" tabindex="0"
+        v-if="reasonOpen && !focused" id="reader-reason" tabindex="0"
         class="max-h-[26dvh] shrink-0 overflow-auto border-b border-[color:var(--color-hair)] bg-[color:var(--color-canvas)] px-4 py-3 text-sm leading-6 [overflow-wrap:anywhere]"
       >
         <h3 class="font-semibold">{{ item?.item_name || '未命名检查项' }}</h3>
@@ -54,9 +62,9 @@
         <p v-if="previewTitle" class="mt-2 text-[color:var(--color-muted)]">{{ previewTitle }}</p>
       </div>
       <div class="flex min-h-0 min-w-0 flex-1">
-        <ReaderSidebar ref="sidebar" :open="listOpen" :mode="listMode" @select="switchList" @close="listOpen = false">
+        <ReaderSidebar ref="sidebar" :open="listOpen && !focused" :mode="listMode" @select="switchList" @close="listOpen = false">
           <p v-if="listHasMarkdown" class="mb-3 text-balance text-xs leading-5 text-muted-foreground">
-            点「渲染 Markdown」可阅读和搜索正文。
+            点「渲染 Markdown」可查找正文、浏览图片或切换工作表。
           </p>
           <TabsContent id="source-panel-evidence" as="section" value="evidence" class="min-w-0">
             <div class="flex items-center justify-between gap-2">
@@ -185,7 +193,7 @@
             :run-id="runId" :item-id="itemId()" :row="activeRow" :position="position"
           />
           <MarkdownReader
-            v-else-if="viewMode === 'markdown'"
+            v-else-if="viewMode === 'markdown'" :focused="focused"
             :key="viewKey"
             :run-id="runId" :item-id="itemId()" :row="activeRow" :position="position"
           />
@@ -233,8 +241,8 @@ import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TabsContent } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
-import { Info, PanelLeft, X } from 'lucide-vue-next'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { Info, Maximize2, Minimize2, PanelLeft, X } from 'lucide-vue-next'
 import { fetchItemEvidence, fetchItemMaterials, fetchSourcePreview } from '../../api'
 import { evidenceStatusText, readBlobErrorInfo, readError } from '../../lib/format'
 import { useModalFocus } from '../../composables/useModalFocus'
@@ -256,7 +264,19 @@ const props = defineProps({
 const emit = defineEmits(['close'])
 const sheet = ref(null)
 const sidebar = ref(null)
-defineExpose({ closeTopLayer: () => sidebar.value?.closeOnNarrow() || false })
+const focused = ref(false)
+const focusButton = ref(null)
+function toggleFocus() {
+  focused.value = !focused.value
+  if (!focused.value && window.matchMedia('(max-width: 63.999rem)').matches) listOpen.value = false
+  nextTick(() => focusButton.value?.focus({ preventScroll: true }))
+}
+function leaveFocus() {
+  if (!focused.value) return false
+  toggleFocus()
+  return true
+}
+defineExpose({ closeTopLayer: () => leaveFocus() || sidebar.value?.closeOnNarrow() || false })
 const listOpen = ref(false)
 const reasonOpen = ref(false)
 const positions = createReaderPositions()
@@ -481,7 +501,8 @@ function close() {
   emit('close')
 }
 
-useModalFocus(sheet, () => props.open, close)
+useModalFocus(sheet, () => props.open, () => leaveFocus() || close())
+watch(viewKey, () => { focused.value = false })
 
 function isCurrentTarget(runId, targetItemId) {
   return String(props.runId) === String(runId) && targetItemId === itemId()
@@ -838,6 +859,7 @@ watch(
   ([open]) => {
     beginUserAction()
     resetAll()
+    focused.value = false
     listOpen.value = open
     if (open && itemId() && props.runId != null) {
       if (props.item.initial_material_id || props.item.initial_workbook_file) {
@@ -861,6 +883,7 @@ onBeforeUnmount(() => {
   border-color: var(--color-primary);
 }
 .reader-window { overflow: hidden; }
+.reader-focused { padding-block: .25rem; background: var(--color-canvas); }
 @media (max-height: 32rem) {
   header {
     max-height: 36dvh;

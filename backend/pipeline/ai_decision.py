@@ -13,6 +13,7 @@ from utils.time_utils import empty_time_entry, normalize_time_entry
 from utils.text_utils import truncate_text
 
 from .ai_client import create_chat_completion
+from services.material_trace import record, scoring_limit
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +195,10 @@ def _request_ai_score(
 ) -> dict:
     """请求 AI 输出除完整性基础分外的评分依据，并允许语义补全建议。"""
     required_fields = check_item.get("required_fields", [])
-    evidence_text, _ = truncate_text(evidence or "", setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH))
+    limit = setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH)
+    evidence_text, shortened = truncate_text(evidence or "", limit)
+    if shortened:
+        scoring_limit(check_item.get("name"), limit)
 
     payload = {
         "item_name": check_item.get("name", ""),
@@ -245,6 +249,8 @@ def _request_ai_score(
         if request_budget[0] <= 0:
             break
         try:
+            trace = record("request", "score", check_item.get("name"), (), setting("MAX_TEXT_LENGTH", MAX_TEXT_LENGTH),
+                           {**payload["extra_extracted_fields"], **fields})
             resp = create_chat_completion(
                 messages=[
                     {
@@ -266,7 +272,9 @@ def _request_ai_score(
 
         parsed = _parse_decision_json(last_raw)
         if parsed:
-            return _validate_decision(parsed)
+            decision = _validate_decision(parsed)
+            record("accepted", trace)
+            return decision
 
     raise ValueError("AI 决策 JSON 解析失败")
 

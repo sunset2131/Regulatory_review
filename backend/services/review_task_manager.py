@@ -14,7 +14,7 @@ from sqlalchemy.exc import OperationalError
 from services.notification_service import send_review_run_notification
 from services.review_task_runner import run_review_task
 from services.review_task_service import claim_next_task, mark_task_failed
-from services.process_control import OwnedProcess
+from services.process_control import OwnedProcess, process_runtime_stopping
 from config import REVIEW_TASK_TIMEOUT, document_service_settings, setting, settings_scope, settings_values
 
 
@@ -107,10 +107,14 @@ class ReviewTaskManager:
 
     def _consume_loop(self) -> None:
         try:
-            while not self._stopping.is_set():
+            while not self._stopping.is_set() and not process_runtime_stopping():
                 self._wake_event.clear()
                 try:
-                    task_id = claim_next_task(self._session_factory)
+                    if self._task_runner is run_review_task:
+                        claim = claim_next_task(self._session_factory, with_generation=True)
+                        task_id = claim[0] if claim else None
+                    else:
+                        task_id = claim_next_task(self._session_factory)
                 except OperationalError:
                     logger.exception("review_queue_poll_failed")
                     self._wake_event.wait(timeout=1)
@@ -121,7 +125,7 @@ class ReviewTaskManager:
                 logger.info("review_task_started task_id=%s", task_id)
                 with settings_scope():
                     if self._task_runner is run_review_task:
-                        self._run_process(task_id)
+                        self._run_process(*claim)
                     else:
                         self._task_runner(self._session_factory, task_id, notification_scheduler=self._notification_scheduler)
         except Exception:
@@ -131,8 +135,17 @@ class ReviewTaskManager:
                 self._accepting = False
 
     @settings_scope()
-    def _run_process(self, task_id):
+    def _run_process(self, task_id, generation=None, expires=None):
+        def fail(code, message):
+            if not self._stopping.is_set() and not process_runtime_stopping():
+                mark_task_failed(self._session_factory, task_id, code, message, generation=generation)
+
         timeout = setting("REVIEW_TASK_TIMEOUT", REVIEW_TASK_TIMEOUT)
+        if expires is not None:
+            timeout = min(timeout, expires - time.time())
+            if timeout <= 0:
+                fail("REVIEW_TASK_TIMEOUT", "审核超过整体时限，请检查日志后重新提交。")
+                return
         started = time.monotonic()
         deadline = started + timeout
         snapshot = {**settings_values(), **document_service_settings()}
@@ -140,7 +153,8 @@ class ReviewTaskManager:
             with tempfile.TemporaryDirectory(prefix="review-owned-") as workspace, OwnedProcess(
                 "review",
                 [str(task_id)],
-                env={"REVIEW_TASK_ID": str(task_id), "REVIEW_WORKSPACE_PARENT": workspace,
+                env={**({"REVIEW_TASK_GENERATION": str(generation)} if generation is not None else {}),
+                     "REVIEW_TASK_ID": str(task_id), "REVIEW_WORKSPACE_PARENT": workspace,
                      "REVIEW_TASK_DEADLINE": str(deadline)},
                 settings=snapshot,
                 input_timeout=min(10, timeout),
@@ -150,17 +164,16 @@ class ReviewTaskManager:
                 while process.poll() is None:
                     if self._stopping.wait(0.5):
                         process.terminate()
-                        mark_task_failed(self._session_factory, task_id, "REVIEW_TASK_INTERRUPTED", "服务停止导致审核任务中断，请重新提交。")
                         return
                     if time.monotonic() >= deadline:
                         process.terminate()
-                        mark_task_failed(self._session_factory, task_id, "REVIEW_TASK_TIMEOUT", "审核超过整体时限，请检查日志后重新提交。")
+                        fail("REVIEW_TASK_TIMEOUT", "审核超过整体时限，请检查日志后重新提交。")
                         return
-                mark_task_failed(self._session_factory, task_id, "REVIEW_WORKER_EXITED", "审核进程退出且未完成结果提交，请检查日志。")
+                fail("REVIEW_WORKER_EXITED", "审核进程退出且未完成结果提交，请检查日志。")
                 logger.info("review_worker_exited task_id=%s exit_code=%s elapsed_ms=%s", task_id, process.poll(), round((time.monotonic() - started) * 1000))
         except Exception:
             logger.exception("review_worker_failed task_id=%s", task_id)
-            mark_task_failed(self._session_factory, task_id, "REVIEW_WORKER_FAILED", "审核工作进程启动或执行失败，请检查日志。")
+            fail("REVIEW_WORKER_FAILED", "审核工作进程启动或执行失败，请检查日志。")
         finally:
             with self._state_lock:
                 self._process = None

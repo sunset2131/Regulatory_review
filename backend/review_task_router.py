@@ -326,6 +326,22 @@ async def submit_recheck(
     )
 
 
+@router.get("/material-trace")
+def read_material_trace(task_id: int | None = Query(None, gt=0), run_id: int | None = Query(None, gt=0),
+                        state: str = Query("", max_length=20), item: str = Query("", max_length=100),
+                        reason: str = Query("", max_length=32), page: int = Query(1, ge=1),
+                        size: int = Query(20, ge=1, le=50)):
+    from services.material_trace import page as trace_page
+
+    if bool(task_id) == bool(run_id):
+        raise HTTPException(status_code=400, detail="请指定一个任务或审核轮次")
+    with read_sessions(SessionLocal)() as db:
+        data = trace_page(db, task_id, run_id, state, item, reason, page, size)
+    if data is None:
+        raise HTTPException(status_code=404, detail="未找到本次材料解析记录")
+    return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/review-tasks/{task_id}")
 async def read_review_task(task_id: int):
     result = await run_in_threadpool(_read_task, task_id)

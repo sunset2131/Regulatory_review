@@ -57,13 +57,62 @@ async def _payload(request):
     return data
 
 
+def readonly_view(view):
+    # Return only the fields supported by the read-only UI. Never pass through
+    # file/next values, probe diagnostics, URLs, credentials or history.
+    safe_strings = {"AI_MODEL", "AI_REASONING_EFFORT", "AI_THINKING_TYPE", "ZIP_FILENAME_ENCODING",
+                    "REVIEW_EVIDENCE_MODE"}
+    # Only schema metadata needed by the common form. Exclude all draft,
+    # environment and diagnostic payloads, even for non-secret fields.
+    metadata = ("key", "label", "type", "advanced", "source", "status", "apply_action",
+                "secret", "secret_configured", "pending", "minimum", "maximum", "read_only", "managed_by")
+    groups = []
+    for group in view["groups"]:
+        fields = []
+        for field in group["fields"]:
+            value = field.get("value")
+            masked = bool(field.get("secret")) or (field["key"] not in safe_strings and type(value) not in (int, float, bool))
+            presentation = {key: field[key] for key in metadata if key in field}
+            fields.append({**presentation, "masked": masked, "value": "********" if masked else value,
+                           "configured": bool(field.get("secret_configured") if field.get("secret") else value)})
+        groups.append({"key": group["key"], "label": group["label"], "fields": fields})
+    return {"read_only": True, "deployment_mode": view.get("deployment_mode"), "groups": groups}
+
+
 @router.get("")
 def get_settings(request: Request):
     try:
         settings_client(request)
-        return _response(_runtime(request).view())
+        view = _runtime(request).view()
+        session = getattr(request.state, "auth_session", None)
+        return _response(readonly_view(view) if session and session.username != "admin" else view)
     except SettingsError as error:
         return _failure(error)
+
+
+@router.get("/reading-capabilities")
+async def reading_capabilities(request: Request):
+    from services import reading_package, document_service_client
+
+    try:
+        client = settings_client(request)
+        with _probe_slot(client):
+            values = _runtime(request).document_probe_values({"mode": "saved"})
+            caps = await reading_package.probe(values)
+        if caps is None:
+            return _response({"supported": False})
+        return _response({
+            "supported": True, "protocol": "1.0",
+            "formats": [kind.upper() for kind in ("docx", "xlsx", "pdf", "txt") if kind in caps["formats"]],
+            "images": [fmt.upper() for fmt in ("png", "jpeg", "webp") if fmt in (caps["codecs"].get("encode") or [])],
+            "limits": {key: value for key, value in caps["limits"].items()
+                       if key in {"reading_rows", "reading_columns", "reading_image_count", "reading_rendered_pages"}
+                       and type(value) is int},
+        })
+    except SettingsError as error:
+        return _failure(error)
+    except document_service_client.DocumentServiceError as error:
+        return _failure(SettingsError(error.summary, status=503))
 
 
 @router.get("/asset-handoff")

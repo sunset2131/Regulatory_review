@@ -192,10 +192,17 @@ def create_chat_completion(
                 raise RuntimeError("AI 请求次数预算已耗尽")
             request_budget[0] -= 1
         logger.info("ai_attempt purpose=%s attempt=%s remaining=%s", purpose, attempt, request_budget[0] if request_budget else None)
-        if not isinstance(client, _ReviewClient):
-            return client.chat.completions.create(**parameters)
-        from services.ai_execution import execute_model_request
-        return execute_model_request(parameters, purpose=purpose, attempt=attempt)
+        from services.review_recovery import DispatchStopped, before_model
+        guarded = before_model()
+        try:
+            if not isinstance(client, _ReviewClient):
+                return client.chat.completions.create(**parameters)
+            from services.ai_execution import execute_model_request
+            return execute_model_request(parameters, purpose=purpose, attempt=attempt)
+        except Exception as exc:
+            if guarded and not getattr(exc, "status_code", None) and not _is_unsupported_json_object(exc):
+                raise DispatchStopped() from exc
+            raise
     with _json_object_lock:
         supported = _json_object_support.get(capability)
     if not json_object or supported is False:

@@ -1,16 +1,14 @@
 <template>
   <section class="flex min-h-0 min-w-0 flex-1 flex-col bg-white" aria-label="材料正文" :aria-busy="loading">
-    <div v-if="documentData" class="reader-tools flex shrink-0 flex-wrap items-center gap-2 border-b border-[color:var(--color-hair)] px-3 py-2 sm:px-5">
+    <div v-if="documentData && !documentData.sheets" class="reader-tools flex shrink-0 flex-wrap items-center gap-2 border-b border-[color:var(--color-hair)] px-3 py-2 sm:px-5">
       <Button
         v-if="outline.length" type="button" variant="outline"
         :aria-expanded="outlineOpen" aria-controls="reader-outline" @click="outlineOpen = !outlineOpen"
       ><List data-icon="inline-start" aria-hidden="true" />目录</Button>
       <NativeSelect v-model.number="fontSize" aria-label="正文字号" class="shrink-0">
-        <NativeSelectOption v-for="value in [14, 16, 18, 20, 24]" :key="value" :value="value">字号 {{ value }}</NativeSelectOption>
+        <NativeSelectOption v-for="value in fontSizes" :key="value" :value="value">字号 {{ value }}</NativeSelectOption>
       </NativeSelect>
-      <Button type="button" variant="outline" class="min-w-11 max-md:ml-auto" aria-label="下载 Markdown" title="下载 Markdown" @click="download">
-        <Download data-icon="inline-start" aria-hidden="true" /><span class="hidden sm:inline">下载 Markdown</span>
-      </Button>
+      <ReadingDownloads :archive="archive" :filename="filename" :partial="documentData.partial" @text="download" />
       <div class="flex min-w-0 items-center gap-1 max-md:w-full md:ml-auto md:w-[min(26rem,46%)]">
         <Input
           v-model="query" class="flex-1 max-sm:text-base"
@@ -29,10 +27,19 @@
     <ReadingLoading v-if="loading" :label="phase === 'layout' ? '正在渲染 Markdown…' : '正在读取正文…'" />
     <div v-else-if="failure" role="alert" class="m-4 rounded-lg bg-amber-50 p-4 text-sm text-amber-950">
       <p>{{ failure }}</p>
-      <Button v-if="retryable" type="button" variant="secondary" class="mt-3" :disabled="delay> 0" @click="load">
+      <Button v-if="canReadText" variant="outline" size="sm" class="mt-2 mr-2" @click="load(true)">改读纯文字</Button>
+      <Button v-if="retryable" type="button" variant="secondary" class="mt-3" :disabled="delay> 0" @click="load()">
         {{ delay ? delay + ' 秒后可重试' : '重试读取' }}
       </Button>
     </div>
+    <template v-else-if="documentData?.sheets">
+      <p v-if="windowError || changing" class="px-4 pt-2 text-sm text-muted-foreground" role="status">{{ changing ? '正在读取工作表…' : windowError }}</p>
+      <ReadingSheets :key="windowKey" :focused="focused" :book="documentData" :position="position"
+        :inert="changing" :remaining="remaining" :windowed="!!current" :previous="history.at(-1)?.current"
+        @zoom="activeImage = $event" @read="readWindow">
+        <ReadingDownloads :archive="archive" :filename="filename" :partial="documentData.partial" :windowed="!!current || hasRanges" @text="download" />
+      </ReadingSheets>
+    </template>
     <template v-else-if="documentData">
       <nav v-if="outlineOpen" id="reader-outline" aria-label="正文目录" class="max-h-[min(25dvh,12rem)] shrink-0 overflow-auto border-b border-slate-200 bg-slate-50 p-2">
         <Button variant="link" size="sm" v-for="heading in outline" :key="heading.index" type="button"
@@ -42,9 +49,12 @@
         </Button>
       </nav>
       <div ref="pane" tabindex="0" aria-label="Markdown 阅读区" role="region" :style="{ fontSize: fontSize / 16 + 'rem' }" class="reader min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-4 sm:px-6">
-        <p class="mb-4 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-500">
-          这里显示的是重新排版的正文。图表、签章和原句请以原文件为准。{{ hasWarnings ? '部分内容可能未能提取。' : '' }}
-        </p>
+        <div class="mb-4 flex flex-wrap items-center gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs leading-5 text-muted-foreground">
+          <Badge v-if="documentData.images?.size" variant="secondary">图文阅读 · {{ documentData.images.size }} 张图片</Badge>
+          <span>这里显示的是重新排版的正文。版式与签章请以原文件为准。</span>
+          <span v-if="documentData.partial" class="text-[color:var(--color-warn)]">{{ warningText }}</span>
+          <span v-else-if="hasWarnings">部分内容可能未能提取。</span>
+        </div>
         <template v-for="(block, i) in documentData.blocks" :key="i">
           <div v-if="block.type === 'table'" class="my-4 max-w-full overflow-x-auto" :data-table="i" tabindex="0" role="region" aria-label="正文表格">
             <table>
@@ -66,6 +76,7 @@
         </template>
       </div>
     </template>
+    <ReadingImage v-if="activeImage" :image="activeImage" @close="activeImage = null" />
   </section>
 </template>
 
@@ -74,16 +85,23 @@ import { ButtonGroup } from '@/components/ui/button-group'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ChevronUp, ChevronDown, Download, List } from 'lucide-vue-next'
-import { fetchSourceMarkdown } from '../../api'
+import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ChevronUp, ChevronDown, List } from 'lucide-vue-next'
+import { Badge } from '@/components/ui/badge'
+import { fontSizes, preferenceKey } from '@/lib/readingPreferences'
+import ReadingDownloads from './ReadingDownloads.vue'
+import ReadingSheets from './ReadingSheets.vue'
+import ReadingImage from './ReadingImage.vue'
+import { fetchReadingPackage, fetchSourceMarkdown } from '../../api'
 import { readErrorInfo, saveBlob } from '../../lib/format'
 import { downloadName, searchReading } from '../../lib/evidenceMarkdown'
 import { captureReading, restoreReading } from '../../lib/readerPositions'
 import ReadingLoading from './ReadingLoading.vue'
 
-const props = defineProps({ runId: [Number, String], itemId: [Number, String], row: Object, position: Object })
-const fontSize = ref(props.position.fontSize || 16)
+const props = defineProps({ runId: [Number, String], itemId: [Number, String], row: Object, position: Object, focused: Boolean })
+const preferences = inject(preferenceKey)
+const fontSize = computed({ get: () => preferences.fontSize, set: value => { preferences.fontSize = Number(value) } })
+const archive = shallowRef(null)
 const pane = ref(null)
 const loading = ref(true)
 const phase = ref('request')
@@ -92,6 +110,7 @@ const retryable = ref(false)
 const delay = ref(0)
 const controller = new AbortController()
 const documentData = shallowRef(null)
+const hasRanges = computed(() => documentData.value?.sheets?.some(s => s.next_ranges.length))
 const hasWarnings = ref(false)
 const query = ref('')
 const cursor = ref(0)
@@ -99,6 +118,36 @@ const outlineOpen = ref(false)
 const outline = computed(() => documentData.value?.blocks.filter(block => block.type === 'heading') || [])
 const hits = computed(() => searchReading(documentData.value?.lines || [], query.value))
 const selected = computed(() => hits.value[cursor.value])
+const activeImage = shallowRef(null)
+const canReadText = ref(false)
+const warningText = computed(() => {
+  const warnings = documentData.value?.warnings || []
+  const n = warnings.filter(w => w.code === 'IMAGE_VECTOR_UNSUPPORTED').length
+  const reasons = []
+  if (n) reasons.push(`${n} 处矢量图暂不支持显示`)
+  if (warnings.some(w => w.code === 'IMAGE_COUNT_LIMIT')) reasons.push('已达图片数量上限')
+  return (reasons.join('，') || '部分内容未能展示') + '，请核对原文件。'
+})
+const name = props.row.file_name || props.row.source_file_name || props.row.path || ''
+const enhanced = /\.(docx|pdf|xlsx)$/i.test(name)
+const current = shallowRef(null)
+const remaining = shallowRef([])
+const history = shallowRef([])
+const windowKey = ref(0)
+const windowError = ref('')
+const changing = ref(false)
+
+function readWindow(target, back = false, rest = []) {
+  if (changing.value) return
+  windowError.value = ''
+  changing.value = true
+  const next = back ? history.value.at(-1) : { current: target, remaining: rest }
+  load(false, { ...next, back })
+}
+function releaseImages() {
+  activeImage.value = null
+  documentData.value?.images?.forEach(image => URL.revokeObjectURL(image.url))
+}
 let raw = ''
 let filename = ''
 let worker
@@ -108,9 +157,25 @@ let timer
 function Line({ index }) {
   const text = documentData.value.lines[index]
   const hit = selected.value
-  if (hit?.index !== index) return text
-  const end = hit.start + query.value.length
-  return [text.slice(0, hit.start), h('mark', text.slice(hit.start, end)), text.slice(end)]
+  const output = []
+  let from = 0
+  function segment(to) {
+    if (hit?.index === index && hit.start >= from && hit.start < to) {
+      output.push(text.slice(from, hit.start), h('mark', text.slice(hit.start, hit.start + query.value.length)))
+      from = hit.start + query.value.length
+    }
+    output.push(text.slice(from, to))
+  }
+  for (const slot of documentData.value.positions?.[index] || []) {
+    segment(slot.offset)
+    const image = documentData.value.images.get(slot.path)
+    output.push(h('button', { type: 'button', class: 'my-2 block max-w-full cursor-zoom-in overflow-hidden rounded-lg border border-border',
+      'aria-label': '放大查看 ' + slot.label, onClick: () => { activeImage.value = { ...image, label: slot.label } } },
+      [h('img', { alt: slot.label, loading: 'lazy', decoding: 'async', src: image.url, width: image.width, height: image.height })]))
+    from = slot.offset + 1
+  }
+  segment(text.length)
+  return output
 }
 
 function searchKey(event) {
@@ -128,7 +193,7 @@ function searchKey(event) {
 function move(step) {
   if (hits.value.length) cursor.value = (cursor.value + step + hits.value.length) % hits.value.length
 }
-watch(fontSize, async () => {
+watch([fontSize, () => props.focused], async () => {
   if (!pane.value) return
   const current = captureReading(pane.value)
   await nextTick()
@@ -147,12 +212,14 @@ async function jump(index) {
 }
 
 function resetReading() {
+  releaseImages()
   documentData.value = null
   hasWarnings.value = false
   query.value = ''
   cursor.value = 0
   outlineOpen.value = false
   raw = ''
+  archive.value = null
   filename = ''
 }
 
@@ -169,6 +236,11 @@ function finish(message = '') {
   clearTimeout(timeout)
   worker?.terminate()
   worker = null
+  if (changing.value) {
+    changing.value = false
+    windowError.value = message
+    return
+  }
   failure.value = message
   if (message) resetReading()
   loading.value = false
@@ -176,39 +248,68 @@ function finish(message = '') {
   if (!message) nextTick(restorePosition)
 }
 
-async function load() {
+async function load(plain = false, change = null) {
   if (delay.value || controller.signal.aborted) return
-  loading.value = true
+  canReadText.value = false
+  loading.value = !change
   phase.value = 'request'
   failure.value = ''
   retryable.value = false
-  resetReading()
+  if (!change) resetReading()
   const { runId, itemId, row } = props
   try {
-    const data = await fetchSourceMarkdown(runId, itemId, row.id, controller.signal)
+    const data = enhanced && !plain
+      ? await fetchReadingPackage(runId, itemId, row, controller.signal, change?.current || {})
+      : await fetchSourceMarkdown(runId, itemId, row.id, controller.signal)
     if (controller.signal.aborted) return
-    if (String(data?.run_id) !== String(runId) || String(data?.item_id) !== String(itemId)
+    if (change && !data.archive) return finish('当前服务不支持续读，请重新打开材料。')
+    if (!data.archive && (String(data?.run_id) !== String(runId) || String(data?.item_id) !== String(itemId)
         || data?.evidence_id !== row.id || !data.evidence_run_id || data.evidence_run_id !== row.evidence_run_id
-        || typeof data.markdown !== 'string' || !data.markdown.trim()) {
+        || typeof data.markdown !== 'string' || !data.markdown.trim())) {
       finish('无法核对正文与证据来源，请刷新报告。')
       return
     }
-    raw = data.markdown
-    filename = downloadName(data.file_name)
-    hasWarnings.value = Boolean(data.warnings?.length)
     worker = new Worker(new URL('../../lib/evidenceMarkdown.worker.js', import.meta.url), { type: 'module' })
     worker.onmessage = ({ data: result }) => {
       if (controller.signal.aborted) return
+      if (data.archive && !result.error) {
+        if (change) {
+          if (!result.sheets || (change.current && (result.sheets.length !== 1 ||
+              result.sheets[0].sheet_name !== change.current.sheet || result.sheets[0].requested_range !== change.current.range))) {
+            return finish('工作表来源不匹配，已保留原范围。')
+          }
+          history.value = change.back ? history.value.slice(0, -1) : change.current
+            ? [...history.value, { current: current.value, remaining: remaining.value }].slice(-100) : []
+          current.value = change.current
+          remaining.value = change.remaining
+          releaseImages()
+          windowKey.value++
+        }
+        result.images.forEach(image => { image.url = URL.createObjectURL(image.blob) })
+      }
+      if (!result.error) {
+        archive.value = data.archive || null
+        raw = data.archive ? result.raw : data.markdown
+        filename = downloadName(data.file_name || name)
+        hasWarnings.value = Boolean((result.warnings || data.warnings)?.length)
+      }
+      canReadText.value = !!(data.archive && result.error)
       if (!result.error) documentData.value = result
       finish(result.error)
     }
     worker.onerror = () => finish('Markdown 渲染失败，请稍后重新打开这份材料。')
     phase.value = 'layout'
     timeout = setTimeout(() => finish('Markdown 渲染超时，请稍后重新打开这份材料。'), 8000)
-    worker.postMessage(raw)
+    worker.postMessage(data.archive ? data : data.markdown)
   } catch (error) {
     if (controller.signal.aborted) return
     const info = readErrorInfo(error, '读取正文失败')
+    if (change && [401, 403, 404].includes(info.status)) {
+      changing.value = false
+      return finish('当前材料已不可访问，请刷新报告。')
+    }
+    if (change) return finish(info.code ? info.message : '读取失败，已保留原范围，请重试。')
+    canReadText.value = enhanced && !plain && ![401, 403, 404, 429].includes(info.status) && !!info.code
     retryable.value = info.status === 429 || (info.status === 503 && info.code !== 'service_configuration_error')
       || info.status === 504 || error.code === 'ERR_NETWORK' || error.code === 'ECONNABORTED'
     if (retryable.value && info.retryAfter) {
@@ -228,13 +329,15 @@ onBeforeUnmount(() => {
   if (pane.value && documentData.value) {
     const tables = [...pane.value.querySelectorAll('[data-table]')]
       .filter(node => node.scrollLeft).slice(0, 16).map(node => [Number(node.dataset.table), node.scrollLeft])
-    Object.assign(props.position, captureReading(pane.value), { fontSize: fontSize.value, tables })
+    Object.assign(props.position, captureReading(pane.value), { tables })
   }
+  releaseImages()
   controller.abort()
   clearTimeout(timeout)
   clearInterval(timer)
   worker?.terminate()
   raw = ''
+  archive.value = null
   documentData.value = null
 })
 </script>

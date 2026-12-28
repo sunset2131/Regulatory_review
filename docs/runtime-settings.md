@@ -1,5 +1,7 @@
 # 运行设置接口与部署
 
+普通账号只能查看脱敏设置，服务地址和密钥显示为星号。仅 `admin` 可管理账号、修改配置、测试连接及查看变更记录。
+
 平台管理员登录后，从侧栏的「系统设置」打开 `/settings`。设置页面包含审核 AI、邮件通道、通知策略、通用文档解析服务、审核与任务、部署参数六个分组。首次初始化或重置管理员请参阅[登录认证运维](login-authentication.md)。
 
 ## 配置放在哪里
@@ -68,11 +70,11 @@ Windows 默认读取项目根目录的 `.env`。Linux Compose 将后端的 `PLAT
 - **错误分类**：材料问题（超限、格式不支持、损坏、加密、无可提取文字、PDF 无文字层、结果超限、TXT 编码不支持——提示另存为 UTF-8）、单文件处理超时（保留来源与请求 ID）、配置或服务故障（无法连通、传输超时、鉴权错误、繁忙、依赖不可用、引擎异常、内部错误）及响应不符合约定（含服务有正文却无任何可定位证据块、坐标契约不符合）。各业务的失败语义：审核在配置或服务故障时结束受影响任务并保留已保存结论，材料级问题以文件旁提示和材料警告记录；证据预览映射为 `503 service_unavailable`/`503 service_configuration_error`、`502 service_response_invalid`/`502 preview_worker_failed` 和 `409 processing_timeout`。排查时同时记录平台请求标识（响应头 `x-request-id`）与文档服务请求标识（错误详情 `detail.request_id`）。
 - **限额与部署**：平台客户端单文件上传 40 MiB，响应上限为解析 JSON 32 MiB、PDF 64 MiB，文件调用总时限 135 秒并受 `REVIEW_FILE_TIMEOUT - 5` 秒及调用方剩余预算约束。独立服务实例部署限额为单文件 40 MiB、300 页；服务通过 `DOCUMENT_CLIENT_TOKENS` 按应用配置独立凭证，平台 Token 应使用自己的令牌，与其他应用分开。仅对可重试的繁忙（`429 CALLER_BUSY`、`503 SERVICE_BUSY` 且 `retryable: true`）在剩余预算内随机退避 0.5–1.5 秒重试一次；部署轮换 Token 前先排空使用旧快照的任务，或在过渡期保留旧凭证。
 
-联调与验收使用独立服务提交 `aa57d2e90b5ca59e0e9fdddeff802fe9744a1154`，本地 Linux 镜像 `document-processing-service:offline-review-aa57d2e90b5c`；镜像 `org.opencontainers.image.revision` 与该提交一致。该配置已通过真实平台设置 API 到镜像的端到端验收（结果记录见接入执行方案任务二）。接口契约、错误码与切换边界见[接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)。
+当前 Compose 默认镜像为 `document-processing-service:1.2.0-545ec6c0068f`，对应阅读协议 1.0。历史解析及预览接口的接入过程见[接入执行方案](superpowers/plans/2026-12-11-document-service-integration.md)，升级和回退见[容器运维](../deploy/operations.md#升级图文阅读服务)。
 
 ## 服务器升级
 
-1. 停服并备份 PostgreSQL、项目根目录 `.env` 及现有前端构建。发布文件包含最新迁移 `20261228_02`，新增上传增量选项和完整审核私有快照。旧轮次无需回填，回退会丢失这两列。此前的迁移 `20261228_01` 新增任务反馈列。降级会删除该列，请先备份。`20261227_02` 新增负责人关联和通知版本。升级后按[负责人名单升级核对](../deploy/operations.md#负责人名单升级核对)操作。`20261227_01` 新增审核人工确认记录表，旧轮次无须补写。表中已有记录时迁移会拒绝降级，以免丢失确认依据。`20261223_01` 支持同权限管理员独立登录。`20261212_03` 移除检索缓存和台账投影队列。历史迁移中，`20261212_01` 为资产索引租约新增 `asset_indexes.lease_timeout_seconds` 列；`20261212_02` 将网页 ZIP 编码覆盖从 `document_tools` 移入 `review`，并清除已废弃的本机转换字段。便携 Python 需要 `cryptography`，可用 `.\localinstall\runtime\python\python.exe -c "import cryptography"` 验证。Linux 容器部署的升级与首次初始化命令见 [deploy/README.md](../deploy/README.md)。
+1. 停服并备份 PostgreSQL、项目根目录 `.env` 及现有前端构建。发布文件包含最新迁移 `20261228_05`。历史系统归 `admin`，原普通账号会话失效。`20261228_03` 和 `20261228_04` 新增任务私有解析明细、执行代次和恢复信息，降级会删除这些记录。此前 `20261228_02` 新增上传增量选项和完整审核私有快照。旧轮次无需回填，回退会丢失这两列。此前的迁移 `20261228_01` 新增任务反馈列。降级会删除该列，请先备份。`20261227_02` 新增负责人关联和通知版本。升级后按[负责人名单升级核对](../deploy/operations.md#负责人名单升级核对)操作。`20261227_01` 新增审核人工确认记录表，旧轮次无须补写。表中已有记录时迁移会拒绝降级，以免丢失确认依据。`20261223_01` 支持多账号独立登录。`20261212_03` 移除检索缓存和台账投影队列。历史迁移中，`20261212_01` 为资产索引租约新增 `asset_indexes.lease_timeout_seconds` 列；`20261212_02` 将网页 ZIP 编码覆盖从 `document_tools` 移入 `review`，并清除已废弃的本机转换字段。便携 Python 需要 `cryptography`，可用 `.\localinstall\runtime\python\python.exe -c "import cryptography"` 验证。Linux 容器部署的升级与首次初始化命令见 [deploy/README.md](../deploy/README.md)。
 2. 覆盖应用文件和完整前端构建。在服务器项目根目录 `.env` 中设置安全随机生成的 32 字节 URL-safe Base64 `SETTINGS_ENCRYPTION_KEY`；也可以配置为后端进程环境变量，进程环境变量优先。该密钥在程序启动时读取，修改后必须重启后端。妥善备份并长期保留，变更密钥会导致 PostgreSQL 中已有的加密凭证无法解密。缺少密钥时页面不能保存新的 PostgreSQL 凭证覆盖。
 3. 在项目根目录执行 `.\localinstall\runtime\python\python.exe -X utf8 .\backend\scripts\manage_database.py upgrade` 和 `check`，成功后执行 `.\project.bat --start`。
 4. 打开 `/settings`，测试现有 AI 和 SMTP。测试邮件须显式填写允许的测试收件地址。设置页面可通过内网 HTTP 或 HTTPS 访问；凭证操作仍要求管理员登录、请求来自允许的内网网段并通过同源校验。
@@ -131,4 +133,17 @@ Windows 默认读取项目根目录的 `.env`。Linux Compose 将后端的 `PLAT
 
 `EVIDENCE_MARKDOWN_ENABLED` 是后端部署参数，默认 `true`，修改后需重启进程或重建后端容器。设置为 `false` 后证据列表省略 `markdown_status` 与 `can_compare`，全部材料列表返回 `markdown_status=disabled` 和 `can_compare=false`，正文和复审材料对比接口返回 404，不影响 PDF 或审核。平台不持久化 Markdown。正文传给浏览器后即可保存。
 
-只有完成改密的管理员会话可以读取。账号清单的密码处理、模型出站的凭据清理、工作簿概述的出站脱敏仍保留。路径规则只能识别部分敏感文件，普通材料中的明文也会随正文交付。请限制登录账号和档案备份的访问范围。
+### 图文阅读
+
+管理员可在「通用文档解析服务」中点「检测阅读能力」，检测使用已保存的服务地址和 Token。普通账号只读。使用 1.2.0 交付包时，可在导入镜像后将 Compose 的 `DOCUMENT_SERVICE_IMAGE` 指向实际镜像标签，本次验证用 `document-processing-service:1.2.0-545ec6c0068f`。外接服务按实际地址配置。旧服务不支持阅读协议时继续提取纯文字。认证错误、超时和服务故障保留错误信息，不自动切换到其他服务。
+
+| 图文阅读设置 | 默认行为 |
+| --- | --- |
+| `READING_ENABLED`、`READING_IMAGES` | 开启增强阅读和图片提取。只影响人工阅读，不改变审核、原文件预览或跨轮对比。 |
+| `READING_EDGE`、`READING_QUALITY`、`READING_COUNT`、`READING_DEDUP` | 长边 2400 像素、有损编码质量 90、最多 100 次图片引用、重复资源去重。部分矢量图保留提示。 |
+| `READING_WORD_HEADERS`、`READING_PDF_DPI`、`READING_PDF_PAGES` | 包含页眉页脚，PDF 需要整页渲染时使用 120 DPI，最多渲染 20 页。 |
+| `READING_ROWS`、`READING_COLUMNS`、`READING_BREAKS`、`READING_FORMAT` | 每张表首次读取 1000 行、256 列，保留手动换行和工作簿显示格式。服务上限更小时按上限读取。 |
+
+检查项的证据、全部材料沿用原正文接口。请求参数 `reading=1` 启用增强，Excel 续读另传 `sheet` 及 `range`。旧响应为 JSON，增强返回 ZIP。前端核对 `X-Reading-Source` 和 `X-Reading-Request-ID`，反向代理应保留这两个响应头。下载单独的 Markdown 不含图片文件。图文 ZIP 含当前返回的正文、清单和可用图片，可能包含材料原值，请按原文件同等管理。
+
+完成改密且有对应系统访问权限的会话可以读取。账号清单的密码处理、模型出站的凭据清理、工作簿概述的出站脱敏仍保留。路径规则只能识别部分敏感文件，普通材料中的明文也会随正文交付。请限制登录账号和档案备份的访问范围。

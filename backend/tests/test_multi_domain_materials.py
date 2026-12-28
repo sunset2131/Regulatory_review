@@ -64,7 +64,12 @@ class MultiDomainMaterialsTest(unittest.TestCase):
                   "check_results": [{"item_name": "资产配置管理", "pass": passed, "score": 100 if passed else 50}]}
         sheets = [{"name": "物理主机清单", "headers": ["主机名", "VIP"], "rows": [{"row_number": 2, "values": [category, "10.0.0.1"]}]}]
         kind = "devices" if category == "S-OS" else "assets"
-        return _persist_result(self.Session, task_input, {"report": report, "extractions": {kind: {"status": "ready", "sheets": sheets}}})
+        result = _persist_result(self.Session, task_input, {"report": report, "extractions": {kind: {"status": "ready", "sheets": sheets}}})
+        if not system_id:
+            from db.models import SystemGrant
+            with self.Session.begin() as db:
+                db.add_all(SystemGrant(username=name, system_id=result[2]) for name in ("reviewer", "alice", "bob"))
+        return result
 
     def test_four_domains_and_domain_local_update_preserve_identity_and_latest_results(self):
         first, _, system_id = self.persist("B")

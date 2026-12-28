@@ -109,7 +109,7 @@ export default async function navigation(page, prefix, output) {
     const pane = current.closest('[data-results]').getBoundingClientRect()
     return rect.top >= pane.top - 1 && rect.bottom <= pane.bottom + 1
   })
-  assert.match(await highlighted.innerText(), /修改管理员密码/)
+  assert.match(await highlighted.innerText(), /修改登录密码/)
   await saveScreen(page, output, 'navigation-palette-landscape')
   await esc()
   await focused(search)

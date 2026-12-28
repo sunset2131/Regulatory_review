@@ -27,7 +27,7 @@
       <p :id="`${inputId}-hint`" class="settings-field__hint mt-0.5">
         <code class="font-mono text-xs text-slate-400">{{ field.key }}</code>
         <span v-if="live && isDirty && !processSource"> · 当前生效值 {{ displayValue(field.value) }}</span>
-        <template v-if="processSource"> · 现用值由部署环境控制，保存将更新 .env 备用值</template>
+        <template v-if="!viewer && processSource"> · 现用值由部署环境控制，保存将更新 .env 备用值</template>
         <template v-if="restoring">
           · <span class="font-medium text-blue-600">保存时将恢复文件配置</span>
           <Button :id="`${inputId}-undo`" type="button" variant="link" size="sm" class="ml-1.5 h-auto px-0 text-xs" :disabled="busy" @click="undo">撤销恢复</Button>
@@ -38,7 +38,7 @@
       </p>
 
       <!-- 非热生效或部署覆写时的当前/待生效对比 -->
-      <dl v-if="!live || processSource" class="mt-2 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+      <dl v-if="!viewer && (!live || processSource)" class="mt-2 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
         <div class="settings-mini-tile">
           <dt class="text-xs text-slate-500">当前生效值</dt>
           <dd class="mt-0.5 font-semibold text-slate-800">{{ displayValue(field.value) }}</dd>
@@ -83,7 +83,9 @@
       <Badge v-if="statusText" variant="warn">{{ statusText }}</Badge>
     </div>
 
-    <template v-if="field.secret">
+    <Input v-if="viewer && (field.masked || field.secret)"
+      :id="inputId" model-value="********" readonly :aria-describedby="describedBy" />
+    <template v-else-if="field.secret">
       <div class="relative flex items-center">
         <Input
           :id="inputId"
@@ -185,8 +187,9 @@
     <p :id="`${inputId}-hint`" class="settings-field__hint flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
       <KeyRound v-if="field.secret" :size="11" class="shrink-0 text-slate-400" />
       <template v-if="field.secret">
-        <span v-if="locked">由部署环境维护，页面不会回显。</span>
-        <span v-else-if="processSource">仅修改文件备用值，留空保留现有配置。</span>
+        <span v-if="viewer">凭据已隐藏</span>
+        <span v-else-if="locked">由部署环境维护，页面不会回显。</span>
+        <span v-else-if="!viewer && processSource">仅修改文件备用值，留空保留现有配置。</span>
         <span v-else>{{ field.secret_configured ? '服务端已保存密钥，页面不会回显。' : '尚未保存密钥。' }}</span>
         <code class="font-mono text-xs text-slate-400">{{ field.key }}</code>
       </template>
@@ -195,8 +198,8 @@
         <span v-if="live && isDirty && !processSource" class="[overflow-wrap:anywhere]">当前生效值 {{ displayValue(field.value) }}</span>
         <span v-if="rangeHint" class="num">· {{ rangeHint }}</span>
       </template>
-      <span v-if="locked && !field.secret">· 由部署环境锁定，不能在此修改</span>
-      <span v-else-if="processSource">· 现用值由部署环境控制，保存将更新 .env 备用值</span>
+      <span v-if="!viewer && locked && !field.secret">· 由部署环境锁定，不能在此修改</span>
+      <span v-else-if="!viewer && processSource">· 现用值由部署环境控制，保存将更新 .env 备用值</span>
       <template v-if="restoring">
         <span class="font-medium text-blue-600">· 保存时将恢复文件配置</span>
         <Button :id="`${inputId}-undo`" type="button" variant="link" size="sm" class="h-auto px-0 text-xs" :disabled="busy" @click="undo">撤销恢复</Button>
@@ -210,7 +213,7 @@
     </p>
 
     <!-- 非热生效或部署覆写时的当前/待生效对比 -->
-    <dl v-if="!live || processSource" class="mt-1 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+    <dl v-if="!viewer && (!live || processSource)" class="mt-1 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
       <div class="settings-mini-tile">
         <dt class="text-xs text-slate-500">当前生效值</dt>
         <dd class="mt-0.5 font-semibold text-slate-800 [overflow-wrap:anywhere]" :class="isWideText && 'font-mono text-xs'">
@@ -253,6 +256,7 @@ const props = defineProps({
   draft: { type: Object, default: undefined },
   error: { type: String, default: '' },
   busy: { type: Boolean, default: false },
+  viewer: Boolean,
   forceLocked: { type: Boolean, default: undefined },
 })
 const emit = defineEmits(['change'])
@@ -288,12 +292,12 @@ const fullWidth = computed(() =>
   || props.field.key === 'VITE_API_PROXY_TARGET'
   || isDocumentServiceField(props.field),
 )
-const storedValue = computed(() => settingsFieldValue(props.field, { editing: true }))
+const storedValue = computed(() => props.viewer ? props.field.value : settingsFieldValue(props.field, { editing: true }))
 const editableValue = computed(() => props.draft?.action === 'set' && !locked.value ? props.draft.value : storedValue.value)
 const processSource = computed(() => source.value === '部署环境')
-const disabled = computed(() => props.busy || locked.value || props.field.status === 'deprecated')
+const disabled = computed(() => props.viewer || props.busy || locked.value || props.field.status === 'deprecated')
 const canRestore = computed(() => (
-  live.value && !locked.value && source.value === '页面设置' && props.field.status !== 'deprecated'
+  !props.viewer && live.value && !locked.value && source.value === '页面设置' && props.field.status !== 'deprecated'
 ))
 const restoring = computed(() => props.draft?.action === 'restore_file')
 const secretStatus = computed(() => props.field.secret_configured ? '已配置' : '未配置')

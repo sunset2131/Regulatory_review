@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import config
+from services.evidence_policy import VERSION as EVIDENCE_VERSION, incomplete
 from services.asset_ledger.review_assets import RULES_VERSION
 from services.material_workbooks import TEMPLATE_VERSION
 from .archive_handler import ZIP_METADATA_FILE
@@ -12,7 +13,7 @@ from .asset_evidence import ASSET_ITEMS, IP_FIELDS, NAME_FIELDS
 from .workbook_review import workbook_kinds
 
 # Bump when prompt, scoring, retrieval or evidence semantics change.
-VERSION = 1
+VERSION = 2
 SETTINGS = ("AI_MODEL", "AI_BASE_URL", "AI_THINKING_TYPE", "AI_REASONING_EFFORT",
             "MAX_TEXT_LENGTH", "MATERIAL_CLASSIFICATION_ENABLED", "MATERIAL_CLASSIFICATION_MAX_CHUNKS",
             "MATERIAL_CLASSIFICATION_CHUNK_SIZE")
@@ -133,13 +134,13 @@ class Assessment:
         return deepcopy(self.decision)
 
     def snapshot(self, decision):
-        if not self.record or self.record.degraded or not self.record.queries or not _clean(decision):
+        if incomplete(self.name) or not self.record or self.record.degraded or not self.record.queries or not _clean(decision):
             return None
         return dict(inputs=self.inputs, queries=self.record.queries, trace=_digest(self.record.queries))
 
 
 def prepare(items, files, domain, rules, synonyms, base, manifest):
-    policy = _digest([VERSION, domain, TEMPLATE_VERSION, RULES_VERSION, rules, synonyms,
+    policy = _digest([VERSION, EVIDENCE_VERSION, domain, TEMPLATE_VERSION, RULES_VERSION, rules, synonyms,
                       {k: config.setting(k, getattr(config, k, None)) for k in SETTINGS}])
     manifest.update(version=VERSION, policy=policy, files=files, checks={})
     old = (base or {}).get("manifest") or {}
@@ -162,7 +163,7 @@ def prepare(items, files, domain, rules, synonyms, base, manifest):
     for item in items:
         name = item["rule"]["name"]
         reason = ""
-        if not old or not report or not isinstance(old.get("checks"), dict):
+        if not old or old.get("version") != VERSION or not report or not isinstance(old.get("checks"), dict):
             reason = "基准轮次没有可用的完整审核快照"
         elif old.get("policy") != policy:
             reason = "审核规则、模板或模型配置发生变化"

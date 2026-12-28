@@ -5,6 +5,19 @@ const api = axios.create({
   timeout: 30000,
 })
 
+// Bind each request to the account currently displayed by this tab. The server
+// compares it to the session and never uses it to choose the user's identity.
+export function setDisplayedAccount(username) {
+  if (username) api.defaults.headers.common['X-Review-Account'] = username
+  else delete api.defaults.headers.common['X-Review-Account']
+}
+
+export const accountAccess = {
+  list: () => api.get('/accounts').then(({ data }) => data),
+  create: (values) => api.post('/accounts', values),
+  save: (name, access) => api.put('/accounts/' + encodeURIComponent(name), access),
+}
+
 api.interceptors.request.use((config) => {
   if (['post', 'put', 'patch', 'delete'].includes(config.method?.toLowerCase())) {
     config.headers['X-Handover-Request'] = '1'
@@ -169,6 +182,10 @@ export function fetchReviewTask(taskId, signal) {
   return api.get(`/review-tasks/${taskId}`, { signal, timeout: 15000 }).then((response) => response.data)
 }
 
+export function getMaterialTrace(params, signal) {
+  return api.get('/material-trace', { params, signal, timeout: 15000 }).then(response => response.data)
+}
+
 export function fetchSystemNameConflicts(systemName, signal) {
   return api.get('/systems/name-conflicts', { params: { system_name: systemName }, signal, timeout: 15000 }).then((response) => response.data)
 }
@@ -257,6 +274,33 @@ export function fetchSourceComparison(runId, itemId, sourceId, signal) {
   return api.get(`${sourceApiPath(runId, itemId, sourceId)}/comparison`, {
     signal, timeout: 300000, skipHeavyRetry: true,
   }).then(response => response.data)
+}
+
+export function probeReading() {
+  return api.get('/settings/reading-capabilities', { timeout: 15000 }).then(({ data }) => data)
+}
+
+export async function fetchReadingPackage(runId, itemId, row, signal, params = {}) {
+  let response
+  try {
+    response = await api.get(`${sourceApiPath(runId, itemId, row.id)}/markdown`, {
+      params: { ...params, reading: 1 }, signal, responseType: 'blob', timeout: 300000, skipHeavyRetry: true,
+    })
+  } catch (error) {
+    const blob = error.response?.data
+    if (blob instanceof Blob && blob.size < 16384) {
+      try { error.response.data = JSON.parse(await blob.text()) } catch { /* retain HTTP status */ }
+    }
+    throw error
+  }
+  const { data, headers } = response
+  if (data.type.startsWith('application/json')) return JSON.parse(await data.text())
+  const source = [runId, itemId, row.id, row.evidence_run_id].join('/')
+  if (data.type !== 'application/zip' || headers['x-reading-source'] !== source ||
+      !/^[0-9a-f]{32}$/.test(headers['x-reading-request-id']) || data.size > 64 * 1024 * 1024) {
+    throw new Error('阅读包来源不匹配')
+  }
+  return { archive: data, requestId: headers['x-reading-request-id'] }
 }
 
 export function fetchSourceMarkdown(runId, itemId, sourceId, signal) {

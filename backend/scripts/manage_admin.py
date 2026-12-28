@@ -32,7 +32,7 @@ def activate(session_factory, current, password, confirmation, *, username=authe
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("init", "activate", "reset", "create"))
-    parser.add_argument("--username", help="管理员账号，activate 和 reset 默认操作 admin")
+    parser.add_argument("--username", help="登录账号，activate 和 reset 默认操作 admin")
     args = parser.parse_args()
     if args.action == "create" and not args.username:
         parser.error("create 必须指定 --username")
@@ -62,7 +62,7 @@ def main():
                 password = getpass("输入独立登录密码（8 至 128 个字符，含大小写英文字母）：")
                 confirmation = getpass("再次输入登录密码：")
             authentication.create_admin(SessionLocal, username, password, confirmation)
-            print("管理员已创建，可使用该账号和独立密码登录。")
+            print("普通账号已创建，额外系统权限可由 admin 在系统设置中分配。")
         else:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", GetPassWarning)

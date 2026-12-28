@@ -13,6 +13,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from db.models import ReviewRun, System
+from services.system_access import restricted
 from db.session import SessionLocal
 from services.asset_ledger.registry import REGISTRY_VERSION, TABLES, allowed_tables
 from services.asset_ledger.sync import enqueue_sync
@@ -62,6 +63,11 @@ class WriteInput(BaseModel):
 
 def _error(status, code, message):
     raise HTTPException(status, detail={"code": code, "message": message})
+
+
+def _require_visible_system(db, system_id):
+    if restricted() and db.get(System, system_id) is None:
+        _error(404, "SYSTEM_NOT_FOUND", "系统不存在。")
 
 
 def _postgres(db):
@@ -141,6 +147,7 @@ def records(system_id: int, review_domain: str, table_code: str, offset: int = Q
     table = f'asset."{item["table"]}"'
     with SessionLocal() as db:
         _postgres(db)
+        _require_visible_system(db, system_id)
         total = db.execute(text(f"SELECT count(*) FROM {table} WHERE {where}"), params).scalar_one()
         rows = db.execute(text(f"SELECT * FROM {table} WHERE {where} ORDER BY id LIMIT :limit OFFSET :offset"), params).mappings().all()
         return {"items": [dict(row) for row in rows], "total": total, "offset": offset, "limit": limit}
@@ -186,6 +193,9 @@ def history(
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     with SessionLocal() as db:
         _postgres(db)
+        if restricted():
+            params["visible_ids"] = list(db.scalars(select(System.id)))
+            where += (" AND " if where else " WHERE ") + "system_id = ANY(:visible_ids)"
         total = db.execute(text("SELECT count(*) FROM asset.asset_change_history" + where), params).scalar_one()
         rows = db.execute(text("SELECT * FROM asset.asset_change_history" + where + " ORDER BY created_at DESC,id DESC LIMIT :limit OFFSET :offset"), params).mappings().all()
         items = []
@@ -202,6 +212,7 @@ def sync_status(system_id: int, review_domain: str):
     category = _domain(review_domain)
     with SessionLocal() as db:
         _postgres(db)
+        _require_visible_system(db, system_id)
         jobs = db.execute(text("SELECT run_id,status,attempt_count,error_code,updated_at FROM asset.asset_ledger_sync_jobs WHERE system_id=:system AND review_domain=:domain ORDER BY id DESC LIMIT 50"), {"system": system_id, "domain": category}).mappings().all()
     return {**list_tables(system_id, category), "jobs": [dict(row) for row in jobs]}
 
@@ -211,6 +222,7 @@ def sync(system_id: int, review_domain: str):
     category = _domain(review_domain)
     with SessionLocal() as db:
         _postgres(db)
+        _require_visible_system(db, system_id)
         run = db.execute(text("SELECT id FROM review_runs WHERE system_id=:system AND coalesce(review_domain,domain)=:domain ORDER BY run_no DESC,id DESC LIMIT 1"), {"system": system_id, "domain": category}).first()
         if run is None:
             _error(404, "REVIEW_RUN_NOT_FOUND", "未找到该系统和材料域的审核轮次。")
@@ -237,6 +249,7 @@ def _write(system_id, domain, code, record_id, payload, operation):
     table = f'asset."{item["table"]}"'
     with SessionLocal() as db:
         _postgres(db)
+        _require_visible_system(db, system_id)
         try:
             db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": "asset-request:" + request_id})
             old = db.execute(text("SELECT request_hash,response_json FROM asset.asset_write_requests WHERE request_id=:key"), {"key": request_id}).first()
