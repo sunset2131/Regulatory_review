@@ -31,7 +31,14 @@ def _transition(connection, down=False):
 
 def test_new_catalog():
     assert FIELDS.keys().isdisjoint(RETIRED | {"MATERIAL_PRIVACY_REDACTION_ENABLED"})
-    assert {key for key, field in FIELDS.items() if field.group == "document_tools"} == {URL_FIELD, TOKEN_FIELD}
+    reading = {
+        "READING_ENABLED", "READING_IMAGES", "READING_EDGE", "READING_QUALITY",
+        "READING_COUNT", "READING_DEDUP", "READING_WORD_HEADERS", "READING_PDF_DPI",
+        "READING_PDF_PAGES", "READING_ROWS", "READING_COLUMNS", "READING_BREAKS", "READING_FORMAT",
+    }
+    document = {key for key, field in FIELDS.items() if field.group == "document_tools"}
+    assert document == {URL_FIELD, TOKEN_FIELD} | reading
+    assert {key for key in document if FIELDS[key].secret} == {TOKEN_FIELD}
     assert FIELDS[ENCODING].group == "review"
 
 
