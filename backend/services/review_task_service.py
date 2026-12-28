@@ -407,6 +407,7 @@ def review_task_to_dict(
            if task.status == "failed" and feedback.get("final_findings") else {}),
         "id": task.id,
         "task_type": task.task_type,
+        "incremental": feedback.get("incremental") is True,
         "status": task.status,
         "system_id": task.system_id,
         "system_name": system.system_name if system is not None else None,
@@ -483,6 +484,18 @@ def _run_warning_count(run: ReviewRun) -> int:
         return summary_warning_count(summary)
     except (TypeError, ValueError):
         return 0
+
+
+def validate_incremental_request(incremental, task_type, base_run_id, review_domain, action) -> None:
+    if type(incremental) is not bool:
+        raise ReviewTaskError(400, "REVIEW_INCREMENTAL_INVALID", "incremental 必须是布尔值。")
+    if incremental and (
+        task_type != "existing_full" or not review_domain or base_run_id is None
+        or action not in (None, "update_domain")
+    ):
+        raise ReviewTaskError(
+            400, "REVIEW_INCREMENTAL_INVALID", "增量复审仅适用于更新已有材料域，请指定该域及其最新基准轮次。",
+        )
 
 
 def _validate_task_identity(

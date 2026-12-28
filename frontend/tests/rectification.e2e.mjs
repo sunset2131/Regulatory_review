@@ -50,13 +50,16 @@ export default async function rectification(page, prefix, output) {
       review_item_id: 86 + i, item_name: i === 2 ? '接口文档' : '访问策略', pass: false,
       score: 63, reason: run.id === 101 ? '旧数据' : ['甲项缺失', '乙项缺失', '丙项缺失'][i],
       fields: { 依据: { source: '测试目录/' + (i + 1) + '.pdf', value: '字段原文' } },
+      workbook_validation: i === 0 ? { rules_version: 'v1', violations: [{ sheet: '主机表', message: '核对甲项缺失' }] } : undefined,
     }))
     const report = {
       check_results: checks, summary: { total: run.total, failed: run.failed, passed: run.passed },
       // 保留服务端的优先级与顺序，模拟没有关联 ID 的旧整改清单。
       rectification_items: checks.map((item, i) => ({
         item_name: item.item_name, score: item.score, reason: item.reason,
-        priority: i === 1 ? 'high' : 'medium', suggestions: ['核对' + item.reason],
+        priority: i === 1 ? 'high' : 'medium',
+        deductions: [{ dimension: 'compliance', reason: '尚未明确访问范围。' }],
+        suggestions: i === 1 ? ['核对访问范围', '更新巡检记录', '补充审核说明', '归档复核依据'] : ['核对' + item.reason],
       })).reverse(),
     }
     await json(route, { system, run, report })
@@ -87,6 +90,21 @@ export default async function rectification(page, prefix, output) {
   await open('B')
   await rows.nth(2).waitFor()
   assert.match(await tab.innerText(), /3/)
+  const details = rows.locator('.result-details')
+  assert.equal(await details.count(), 3)
+  const compare = async (index, paired) => {
+    const bounds = name => details.nth(index).getByRole('heading', { name, exact: true }).boundingBox()
+    const [reasons, suggestions, missing] = await Promise.all(['扣分原因', '整改建议', '缺失字段'].map(bounds))
+    if (paired) assert.ok(Math.abs(reasons.y - suggestions.y) < 1 && reasons.x < suggestions.x)
+    else assert.ok(reasons.y < suggestions.y && Math.abs(reasons.x - suggestions.x) < 1)
+    assert.ok(missing.y > suggestions.y)
+  }
+  await compare(0, true)
+  await compare(1, false)
+  await details.last().getByRole('heading', { name: '工作簿核对' }).waitFor()
+  assert.equal(await details.last().getByText('核对甲项缺失', { exact: true }).count(), 1)
+  await rows.first().evaluate(el => el.scrollIntoView({ block: 'start' }))
+  await saveScreen(page, output, 'rectification-details')
   await page.evaluate(() => {
     window.copiedLists = []
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => window.copiedLists.push(text) } })
@@ -110,6 +128,7 @@ export default async function rectification(page, prefix, output) {
   assert.match(filtered, /检查项 #87 · 2.pdf/)
   assert.doesNotMatch(filtered, /甲项|丙项|字段原文|测试目录/)
   assert.match(all, /本轮全部 · 共 3 项/)
+  assert.match(all, /核对甲项缺失/)
   for (const label of ['甲项', '乙项', '丙项']) assert.ok(all.includes(label))
   assert.match(await recheck.innerText(), /全部 3 项/)
   await button(panel, '低优先级').click()
@@ -130,6 +149,7 @@ export default async function rectification(page, prefix, output) {
   await page.setViewportSize({ width: 375, height: 840 })
   await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
   assert.ok(await widthOk())
+  await compare(0, false)
   await panel.evaluate(el => el.scrollIntoView({ block: 'start' }))
   await saveScreen(page, output, 'rectification-manual-375')
   await back()
@@ -144,6 +164,7 @@ export default async function rectification(page, prefix, output) {
   await main.locator('.round-card').filter({ hasText: '第 1 轮' }).click()
   await panel.getByText('历史只读', { exact: true }).waitFor()
   assert.equal(await panel.getByText(/无法唯一核实来源/).count(), 2)
+  assert.equal(await panel.getByText('工作簿核对').count(), 0)
   assert.equal(await panel.getByRole('button', { name: /证据|源文件|发起本轮复审/ }).count(), 0)
   await back()
   await open('M')

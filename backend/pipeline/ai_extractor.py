@@ -240,6 +240,8 @@ def extract_fields(check_item: dict, docs: list[dict], synonyms: dict | None = N
             continue
         seen_inputs.add(signature)
         extracted = _extract_fields_once({**check_item, "required_fields": missing}, candidates, synonyms)
+        if isinstance(extracted, _DegradedExtraction) and hasattr(material_index, "degraded"):
+            material_index.degraded = True
         for field, entry in extracted.items():
             if field not in result or result[field].get("found") is not True:
                 result[field] = entry
@@ -317,7 +319,11 @@ def _extract_fields_once(check_item: dict, docs: list[dict], synonyms: dict | No
 
     # 重试耗尽：降级返回全 not found，不抛异常，保证管道继续
     logger.error(f"extract_fields 重试耗尽，降级全 not found: {check_item.get('name')}")
-    return {f: _empty_entry() for f in required_fields}
+    return _DegradedExtraction({f: _empty_entry() for f in required_fields})
+
+
+class _DegradedExtraction(dict):
+    """Transient marker to keep a failed extraction out of future reuse."""
 
 
 def _empty_entry() -> dict:

@@ -144,6 +144,9 @@ def _summary_section(run, report, styles, LongTable, TableStyle, colors, Spacer)
         ["平均分", _format_score(summary.get("average_score")), "通过阈值", summary.get("threshold", PASS_THRESHOLD)],
         ["材料覆盖率", _format_percent(summary.get("coverage_rate")), "覆盖项", f"{summary.get('coverage_found', 0)} / {summary.get('coverage_total', 0)}"],
     ]
+    if delta := report.get("incremental_review"):
+        rows.append(["增量基准", f"第 {delta['base_run_no']} 轮",
+                     "复用/重审", f"{delta['reused_count']} / {delta['reviewed_count']}"])
     story = [_paragraph("报告摘要", styles["h1"])]
     story.append(_table(rows, LongTable, TableStyle, colors, col_widths=[70, 150, 70, 150], styles=styles))
     story.append(Spacer(1, 8))

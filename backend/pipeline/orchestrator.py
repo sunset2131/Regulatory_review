@@ -8,6 +8,7 @@
     逐项：文档解析 → AI 提取（一阶段） → 规则预判 → AI 决策（二阶段） →
   材料覆盖分析 → 汇总报告
 """
+import hashlib
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ from config import (
     settings_scope,
 )
 
+from . import incremental
 from .archive_handler import extract_and_filter, sanitize_os_account_workbooks, material_workspace
 from .domain_detector import detect_domain, validate_requested_domain
 from .doc_parser import material_parse_error_hint, parse_material_directory
@@ -201,7 +203,8 @@ def match_check_items(domain: str, check_dirs: list[dict], rules: list[dict]) ->
 
 @settings_scope()
 @_owned_workspace
-def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_domain: str | None = None, *, legacy_bm=False, parsed_workbooks=None, inherited_hosts=None) -> dict:
+def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_domain: str | None = None, *, legacy_bm=False, parsed_workbooks=None, inherited_hosts=None,
+        incremental_base=None, manifest_out=None) -> dict:
     """
     执行审核管道。
 
@@ -231,6 +234,11 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
             domain_info["review_domain"] = workbook_domain
     allowed_domains = ("B", "M") if legacy_bm and domain == "BM" else (business_domain(review_domain),)
     check_dirs = domain_info["check_dirs"]
+    track = target_item_names is None and (manifest_out is not None or incremental_base is not None)
+    if track:
+        files = incremental.inventory(extract_dir)
+        if manifest_out is None:
+            manifest_out = {}
     sanitize_os_account_workbooks(extract_dir)
     logger.info(f"解压完成: {extract_dir}")
 
@@ -266,6 +274,8 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
                                  if target_item_names is None or kind in selected_kinds})
 
     prepare_assets(items, domain, workbooks, allowed_domains, inherited_hosts)
+    if track:
+        changes = incremental.prepare(items, files, review_domain, rules, synonyms, incremental_base, manifest_out)
     initial_directories = [item["dir"]["path"] for item in items if item["dir"].get("path") and "asset_result" not in item]
     try:
         material_index = build_material_index(
@@ -309,7 +319,14 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
     report["asset_review_version"] = RULES_VERSION
     rule_snapshot["asset_review_version"] = RULES_VERSION
     rule_snapshot["template_version"] = TEMPLATE_VERSION
+    # A later clean check cannot prove a fix under different criteria.
+    revisions = {
+        entry["rule"]["name"]: hashlib.sha256(
+            json.dumps(entry["rule"], sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()[:16] for entry in items
+    }
     for decision in report.get("check_results", ()):
+        decision["criteria_revision"] = revisions.get(decision.get("item_name"))
         decision["template_version"] = TEMPLATE_VERSION
     attach_rule_snapshot(report, rule_snapshot, review_scope=review_scope)
     _apply_review_scope(
@@ -320,6 +337,8 @@ def run(zip_bytes: bytes, target_item_names: list[str] | None = None, requested_
     )
     if review_scope == "full":
         validate_full_report(report, requested_domain)
+        if track:
+            incremental.finish(items, report, incremental_base, manifest_out, changes, material_index)
     report.update(category_fields(review_domain))
     if legacy_bm and domain == "BM":
         report["asset_domain_policy"] = "legacy_bm"
@@ -388,13 +407,17 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
     fallback_errors: dict[str, str] = {}
     fallback_warnings: list[dict] = []
 
+    assessment = item.get("assessment")
     if not check_dir.get("path"):
+        if assessment:
+            assessment.reason = "本轮缺少材料目录"
         return {
             "item_name": rule.get("name", check_dir.get("name", "未知")),
             "pass": False,
             "review_status": "failed",
             "score": 0,
             "score_level": "fail",
+            "material_directory_missing": True,
             "reason": "缺少该检查项对应的材料目录。",
             "missing_fields": list(rule.get("required_fields", [])),
             "critical_missing_fields": list(rule.get("critical_fields", rule.get("required_fields", []))),
@@ -405,6 +428,8 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
         }, docs, coverage_docs
 
     if "asset_result" in item:
+        if assessment:
+            assessment.reason = "按本轮资产清单重新核验"
         decision = asset_decision(item["asset_result"])
         decision["item_name"] = rule["name"]
         return decision, [], _collect_coverage_docs(check_dir["path"])
@@ -422,7 +447,22 @@ def _review_one_item(item: dict, synonyms: dict, material_index: MaterialIndex |
             docs = _fallback_documents(check_dir["path"], fallback_errors, source_root=item.get("source_root"),
                                        warnings=fallback_warnings)
         coverage_docs = _collect_coverage_docs(check_dir["path"])
-        extracted = extract_fields(rule, docs, synonyms=synonyms, material_index=material_index, directory=check_dir["path"])
+        retrieval = material_index
+        if assessment:
+            try:
+                cached = assessment.check(material_index, check_dir["path"], rule, docs, synonyms)
+                if cached is not None:
+                    cached.pop("evidence_run_id", None)
+                    cached.update(select_check_item_time(docs))
+                    return cached, docs, coverage_docs
+                retrieval = assessment.record or material_index
+            except DocumentServiceError:
+                raise
+            except Exception:
+                logger.warning("复用条件无法验证，按本轮材料重新审核。", exc_info=True)
+                assessment.record = None
+                assessment.reason = "无法确认上轮检索依据"
+        extracted = extract_fields(rule, docs, synonyms=synonyms, material_index=retrieval, directory=check_dir["path"])
         topology_required = TOPOLOGY_SHEET in rule.get("program_verified_fields", [])
         workbook_result, not_applicable = None, set()
         if "workbooks" in item:

@@ -5,6 +5,14 @@ import { rectificationContext, rectificationItems, rectificationText, sourceLabe
 import { monitorCommand } from '../src/lib/monitorCommand.js'
 import { countError } from '../src/lib/workloadInput.js'
 import { calculateOsWorkload } from '../src/lib/workload.js'
+import { taskTypeText } from '../src/lib/format.js'
+
+test('已有系统完整包仅在明确申请增量时标注策略，旧任务、新系统与补件复审保留原文案', () => {
+  assert.equal(taskTypeText('existing_full', true), '已申请智能增量复审')
+  for (const value of [undefined, false, 'false']) assert.equal(taskTypeText('existing_full', value), '重新完整审核')
+  assert.equal(taskTypeText('new_full', true), '新系统完整审核')
+  assert.equal(taskTypeText('recheck', true), '复审未通过项')
+})
 
 test('同一业务域里的应用和 OS 分列，按本域最新轮次统计，人工通过只保留原发现', () => {
   const system = { id: 7, latest_runs_by_domain: { B: 3, 'S-OS': 4 } }
@@ -60,6 +68,21 @@ test('保留服务端优先级与次序，同名项只按显式关联或唯一�
   })
   assert.equal(ambiguous[0].check, null)
   assert.match(sourceLabel(ambiguous[0].check), /无法唯一核实来源/)
+})
+
+test('整改仅向唯一匹配项补充工作簿与主机关联提示，保留清单原建议', () => {
+  const workbook = { rules_version: '1', violations: [{ message: '核对主机' }] }
+  const source = { ...check, workbook_validation: workbook, host_check_skipped: true }
+  const row = { ...check, suggestion: ['补充主机清单'] }
+  const [item] = rectificationItems({ check_results: [source], rectification_items: [row] })
+  assert.deepEqual(item.workbook_validation, workbook)
+  assert.equal(item.host_check_skipped, true)
+  assert.deepEqual(item.suggestions, ['补充主机清单'])
+  for (const duplicate of rectificationItems({ check_results: [source], rectification_items: [row, row] })) {
+    assert.equal(duplicate.check, null)
+    assert.equal(duplicate.workbook_validation, undefined)
+    assert.equal(duplicate.host_check_skipped, undefined)
+  }
 })
 
 test('旧报告没有单独清单时直接使用原检查项，复制只包含选定范围与必要来源', () => {

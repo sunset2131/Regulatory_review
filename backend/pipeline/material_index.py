@@ -60,6 +60,7 @@ class MaterialIndex:
         self.blocks = [classify_block(block) for block in blocks]
         self.files: dict[str, dict] = {}
         self.warnings = []
+        self.classification_degraded = False
         self._lazy_lock = threading.RLock()
         self._pending_paths = []
         self._classify_ai = False
@@ -155,6 +156,7 @@ class MaterialIndex:
         if current:
             batches.append(current)
         if len(batches) > max_chunks:
+            self.classification_degraded = True
             skipped = [entry for batch in batches[max_chunks:] for entry in batch]
             locations = "、".join(f"{entry['file']}#{entry['id']}" for entry in skipped[:8])
             self.warnings.append(f"分类预览超过处理上限，{len(skipped)} 个未处理块保留规则分类：{locations}。")
@@ -195,6 +197,7 @@ class MaterialIndex:
                 logger.info("classification_batch_finished task_id=%s batch=%s completed=%s total=%s", os.environ.get("REVIEW_TASK_ID"), futures[future] + 1, len(results), len(batches))
         for items, error in results:
             if error:
+                self.classification_degraded = True
                 self.warnings.append(f"分类失败：{error}；保留规则结果并使用关键词检索。")
                 continue
             for item in items:
@@ -277,6 +280,7 @@ class MaterialIndex:
             self.docs, self.blocks, self.files = expanded.docs, expanded.blocks, expanded.files
             self.warnings.extend(expanded.warnings)
             self.warnings.extend(extra.warnings)
+            self.classification_degraded |= extra.classification_degraded
             self._pending_paths = []
 
 
@@ -310,5 +314,6 @@ def build_material_index(root_dir: str, classify_ai: bool = False, initial_direc
         try:
             index.classify_with_ai()
         except Exception:
+            index.classification_degraded = True
             index.warnings.append("材料分类异常，已保留规则结果并回退关键词检索。")
     return index

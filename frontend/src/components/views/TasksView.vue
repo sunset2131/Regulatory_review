@@ -28,7 +28,7 @@
               <Badge v-if="task.progress?.phaseLabel" variant="secondary">{{ task.progress.phaseLabel }}</Badge>
             </div>
             <p class="break-all text-xs leading-5 text-muted-foreground">
-              {{ taskTypeText(task.task_type) }} · 任务 #{{ task.id }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template>
+              {{ taskTypeText(task.task_type, task.incremental) }} · 任务 #{{ task.id }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template>
               <template v-if="task.source_file_name"> · {{ task.source_file_name }}</template>
             </p>
           </ItemContent>
@@ -78,51 +78,59 @@
           :data-task-id="task.id"
           class="items-start gap-y-2 rounded-none border-0 border-b border-border p-4 last:border-0"
         >
-          <ItemContent class="min-w-0 basis-60 gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="break-all font-semibold">{{ task.system_display_name || task.requested_system_name || taskTargetText(task) }}</span>
-              <span class="num text-xs text-muted-foreground">#{{ task.id }}</span>
-              <Badge :variant="task.status === 'failed' ? 'bad' : 'neutral'">
-                {{ task.status === 'failed' ? '处理失败' : '处理完成' }}
-              </Badge>
-              <Badge v-if="task.result" :variant="task.result.tone">材料{{ task.result.text }}</Badge>
-              <span v-if="task.score !== null" class="num text-sm">{{ formatScore(task.score) }} 分</span>
-            </div>
-            <p class="break-all text-xs leading-5 text-muted-foreground">
-              {{ taskTypeText(task.task_type) }} · {{ formatDate(task.finished_at || task.created_at) }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template>
-              <template v-if="task.run_no"> · 第 {{ task.run_no }} 轮</template>
-              <template v-if="task.source_file_name"> · {{ task.source_file_name }}</template>
+          <div class="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2"
+            :role="task.status === 'failed' ? 'group' : undefined"
+            :aria-label="task.status === 'failed' ? '处理失败原因' : undefined">
+            <ItemContent class="min-w-0 basis-60 gap-2">
+              <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <span class="break-all font-semibold">{{ task.system_display_name || task.requested_system_name || taskTargetText(task) }}</span>
+                <span class="num text-xs text-muted-foreground">#{{ task.id }}</span>
+                <Badge :variant="task.status === 'failed' ? 'bad' : 'neutral'">
+                  {{ task.status === 'failed' ? '处理失败' : '处理完成' }}
+                </Badge>
+                <p v-if="task.status === 'failed'" :id="'task-error-' + task.id"
+                  class="min-w-0 text-xs leading-5 text-secondary-foreground [overflow-wrap:anywhere] sm:text-[0.8125rem]"
+                  :class="expandedErrors.has(task.id) ? 'basis-full whitespace-pre-wrap' : ['flex-[1_1_16rem]', task.longError && 'truncate']">
+                  {{ task.errorText }}
+                </p>
+                <Badge v-if="task.result" :variant="task.result.tone">材料{{ task.result.text }}</Badge>
+                <span v-if="task.score !== null" class="num text-sm">{{ formatScore(task.score) }} 分</span>
+              </div>
+              <p class="break-all text-xs leading-5 text-muted-foreground">
+                {{ taskTypeText(task.task_type, task.incremental) }} · {{ formatDate(task.finished_at || task.created_at) }}<template v-if="taskDomainText(task)"> · {{ taskDomainText(task) }}</template>
+                <template v-if="task.run_no"> · 第 {{ task.run_no }} 轮</template>
+                <template v-if="task.source_file_name"> · {{ task.source_file_name }}</template>
+              </p>
+            </ItemContent>
+            <ItemActions v-if="task.canOpen || task.status === 'failed'" class="flex-wrap" :class="{ 'self-start': expandedErrors.has(task.id) }">
+              <template v-if="task.canOpen">
+                <Button v-if="task.review_status === 'failed'" variant="secondary" size="sm" data-task-action="rectification" @click="$emit('view-rectification', task)">查看整改</Button>
+                <Button variant="outline" size="sm" data-task-action="report" @click="$emit('view-report', task)">查看报告</Button>
+              </template>
+              <template v-else>
+                <Button v-if="task.longError" size="sm" variant="ghost"
+                  :aria-expanded="expandedErrors.has(task.id)" :aria-controls="'task-error-' + task.id"
+                  @click="toggleErrorExpand(task.id)">
+                  <span v-if="expandedErrors.has(task.id)">收起<span class="max-sm:sr-only">错误详情</span></span>
+                  <span v-else>展开<span class="max-sm:sr-only">完整错误</span></span>
+                </Button>
+                <Button variant="ghost" size="sm" class="min-w-[6.75rem]" :disabled="feedback?.state === 'pending'" @click="copyError(task)">
+                  <component :is="copied(task.id) ? Check : Copy" data-icon="inline-start" aria-hidden="true" />
+                  {{ copied(task.id) ? '已复制错误' : '复制错误' }}
+                </Button>
+                <Button variant="outline" size="sm" @click="$emit('resubmit', task)">重新提交</Button>
+              </template>
+            </ItemActions>
+            <p v-if="feedback?.key === task.id && feedback.state === 'failed'" role="status" class="w-full text-xs text-warning">
+              复制失败，请选中错误内容手动复制。
             </p>
-          </ItemContent>
-          <ItemActions v-if="task.canOpen || task.status === 'failed'" class="flex-wrap">
-            <template v-if="task.canOpen">
-              <Button v-if="task.review_status === 'failed'" variant="secondary" size="sm" data-task-action="rectification" @click="$emit('view-rectification', task)">查看整改</Button>
-              <Button variant="outline" size="sm" data-task-action="report" @click="$emit('view-report', task)">查看报告</Button>
-            </template>
-            <Button v-else variant="outline" size="sm" @click="$emit('resubmit', task)">重新提交</Button>
-          </ItemActions>
+          </div>
           <MaterialNotice :context="task.source_file_name" :issues="task.material_preflight?.issues" />
           <MaterialNotice v-if="task.status === 'failed'" final :context="task.source_file_name" :issues="task.final_findings" :total="task.final_findings_total" />
           <Alert v-if="task.contact_notice" role="status">
             <AlertDescription>{{ task.contact_notice }}</AlertDescription>
             <Button v-if="task.system_id" variant="link" size="sm" class="justify-self-start"
               data-task-action="contacts" @click="$emit('view-contacts', task)">核对负责人</Button>
-          </Alert>
-          <Alert v-if="task.status === 'failed'" role="group" aria-label="处理失败原因" variant="destructive">
-            <p class="[overflow-wrap:anywhere]" :class="!expandedErrors.has(task.id) && isLongError(task.error_message) ? 'line-clamp-2' : 'whitespace-pre-wrap'">
-              {{ task.error_message || '审核失败。' }}
-            </p>
-            <div class="-ml-2 mt-1 flex flex-wrap items-center gap-1">
-              <Button v-if="isLongError(task.error_message)" size="sm" variant="link"
-                :aria-expanded="expandedErrors.has(task.id)" @click="toggleErrorExpand(task.id)">
-                {{ expandedErrors.has(task.id) ? '收起错误详情' : '展开完整错误' }}
-              </Button>
-              <Button variant="ghost" size="sm" @click="copyError(task)">
-                <component :is="copiedTaskId === task.id ? Check : Copy" data-icon="inline-start" aria-hidden="true" />
-                {{ copiedTaskId === task.id ? '已复制错误' : '复制错误' }}
-              </Button>
-              <span v-if="copyFailedId === task.id" role="status" class="text-xs">复制失败，请选中错误内容手动复制。</span>
-            </div>
           </Alert>
         </Item>
       </ul>
@@ -146,7 +154,8 @@ import { Item, ItemActions, ItemContent } from '@/components/ui/item'
 import { Progress } from '@/components/ui/progress'
 import { RECENT_TASK_LIMIT } from '../overview/overviewData'
 import { Button } from '@/components/ui/button'
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, reactive } from 'vue'
+import { useCopyFeedback } from '../../composables/useCopyFeedback'
 import { Check, Copy, History, ListChecks, RefreshCw } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
@@ -166,15 +175,15 @@ const props = defineProps({
 
 defineEmits(['view-report', 'view-rectification', 'view-contacts', 'resubmit', 'refresh'])
 
-const copyFailedId = ref(null)
+const { copy, feedback } = useCopyFeedback()
 const terminalFilter = defineModel('terminalFilter', { type: String, default: 'all' })
 const expandedErrors = reactive(new Set())
-const copiedTaskId = ref(null)
-let copyTimer = null
 
 const terminal = computed(() =>
   props.recentTasks.filter(task => task.status === 'succeeded' || task.status === 'failed').map(task => ({
     ...task,
+    errorText: String(task.error_message || '审核失败。'),
+    longError: task.status === 'failed' && isLongError(task.error_message),
     score: task.status === 'succeeded' ? scoreValue(task.average_score) : null,
     result: task.status === 'succeeded' && ['passed', 'failed', 'warning'].includes(task.review_status)
       ? statusMeta(task.review_status) : null,
@@ -212,7 +221,7 @@ const activeRows = computed(() =>
 
 function isLongError(message) {
   const text = String(message || '')
-  return text.length > 110 || text.includes('\n')
+  return text.length > 70 || /[\r\n]/.test(text)
 }
 
 function toggleErrorExpand(taskId) {
@@ -220,34 +229,14 @@ function toggleErrorExpand(taskId) {
   else expandedErrors.add(taskId)
 }
 
-async function copyError(task) {
-  const text = String(task?.error_message || '审核失败。')
-  copyFailedId.value = copiedTaskId.value = null
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-    } else {
-      const textarea = document.createElement('textarea')
-      textarea.value = text
-      textarea.style.position = 'fixed'
-      textarea.style.opacity = '0'
-      document.body.appendChild(textarea)
-      const previous = document.activeElement
-      try {
-        textarea.select()
-        if (!document.execCommand('copy')) throw new Error('无法复制')
-      } finally {
-        textarea.remove()
-        previous?.focus()
-      }
-    }
-    copiedTaskId.value = task.id
-    clearTimeout(copyTimer)
-    copyTimer = setTimeout(() => { copiedTaskId.value = null }, 2000)
-  } catch {
-    copyFailedId.value = task.id
-  }
+function copied(id) {
+  return feedback.value?.key === id && feedback.value.state === 'done'
 }
 
-onBeforeUnmount(() => clearTimeout(copyTimer))
+async function copyError(task) {
+  await copy(task.id, task.errorText)
+  if (task.longError && feedback.value?.key === task.id && feedback.value.state === 'failed') {
+    expandedErrors.add(task.id)
+  }
+}
 </script>

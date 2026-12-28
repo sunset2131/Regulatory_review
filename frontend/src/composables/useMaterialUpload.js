@@ -294,7 +294,7 @@ export function useMaterialUpload({
     await startUploadRequest(payload)
   }
 
-  async function startUploadRequest({ file, mode, contacts, domain, system, systemName, domainAction = '', sourceDomain = '' }) {
+  async function startUploadRequest({ file, mode, contacts, domain, system, systemName, domainAction = '', sourceDomain = '', incremental = false }) {
     if (lifetime.signal.aborted || reviewSubmitting.value || uploadPreparing.value) return
     uploadNotice.value = ''
     const targetSystem = mode === 'new' ? null : system || uploadSystem.value || selectedSystem.value
@@ -383,7 +383,8 @@ export function useMaterialUpload({
     const attempt = { controller: new AbortController(), id: '', systemId: targetSystemId, domain: requestedDomain, domainAction: requestedAction, sourceDomain: requestedSource, cancelRequested: false, cancelled: false, cancelling: null, retryController: null, running: true, awaitingCancellation: false, queued: false }
     uploadAttempt = attempt
     try {
-      await runUpload(attempt, { file, mode, contacts, domain: requestedDomain, systemName, systemId: targetSystemId, baseRunId: targetBaseRunId, domainAction: requestedAction, sourceDomain: requestedSource, sourceBaseRunId })
+      await runUpload(attempt, { file, mode, contacts, domain: requestedDomain, systemName, systemId: targetSystemId,
+        baseRunId: targetBaseRunId, domainAction: requestedAction, sourceDomain: requestedSource, sourceBaseRunId, incremental })
     } catch (error) {
       if (isCancelledError(error)) return
       // 取消期间内容请求必然报错，先等取消结果，只有确认取消成功才不显示上传失败。
@@ -413,7 +414,8 @@ export function useMaterialUpload({
 
   // 创建会话 → 上传内容 → 自动入队。整个过程复用同一个 attempt，
   // 否则前一次请求的 finally 会把新一次的状态提前清掉。
-  async function runUpload(attempt, { file, mode, contacts, domain, systemName, systemId: targetSystemId, baseRunId: initialBaseRunId, domainAction = '', sourceDomain = '', sourceBaseRunId: initialSourceBaseRunId = null }) {
+  async function runUpload(attempt, { file, mode, contacts, domain, systemName, systemId: targetSystemId,
+    baseRunId: initialBaseRunId, domainAction = '', sourceDomain = '', sourceBaseRunId: initialSourceBaseRunId = null, incremental }) {
     const taskType = mode === 'recheck' ? 'recheck' : mode === 'full' ? 'existing_full' : 'new_full'
     const requestedDomain = String(domain || '')
     const requestedAction = mode === 'full' ? String(domainAction || '') : ''
@@ -428,6 +430,7 @@ export function useMaterialUpload({
     if (requestedAction === 'switch_domain' && requestedSource) payload.source_review_domain = requestedSource
     // 更新已有域冻结目标域最新轮次；新增/切换不传目标基准。切换另带源域基准。
     const baseRunId = mode === 'new' ? null : initialBaseRunId
+    if (requestedAction === 'update_domain' && baseRunId && incremental === true) payload.incremental = true
     const sourceBaseRunId = requestedAction === 'switch_domain' ? initialSourceBaseRunId : null
     let retriesLeft = 1
 
@@ -668,6 +671,7 @@ export function useMaterialUpload({
     const basisConflict = switching && !replacement
     uploadConfirmation.value = {
       id,
+      incremental: upload.incremental === true,
       replacement,
       basisConflict,
       fileName: upload?.file_name || uploadFileName.value || '材料',

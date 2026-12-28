@@ -121,6 +121,7 @@ async def create_review_upload(payload: dict, request: Request):
             payload.get("material_domain_action"),
             payload.get("source_review_domain"),
             payload.get("source_base_run_id"),
+            payload.get("incremental", False),
         )
     except ReviewUploadError as exc:
         _raise_upload_error(exc)
@@ -458,7 +459,7 @@ def _manager(request: Request):
 
 
 def _create_upload(task_type, system_id, base_run_id, file_name, file_size, contacts, domain=None, system_name=None,
-                   material_domain_action=None, source_review_domain=None, source_base_run_id=None):
+                   material_domain_action=None, source_review_domain=None, source_base_run_id=None, incremental=False):
     with SessionLocal() as db:
         return create_upload(
             db,
@@ -469,6 +470,7 @@ def _create_upload(task_type, system_id, base_run_id, file_name, file_size, cont
             file_size=file_size,
             contacts=contacts,
             domain=domain,
+            incremental=incremental,
             system_name=system_name,
             material_domain_action=material_domain_action,
             source_review_domain=source_review_domain,

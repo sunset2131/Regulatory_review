@@ -53,6 +53,8 @@ from services.contact_service import (
     restore_legacy_contacts,
 )
 from services.force_pass_service import ForcePassError, force_pass_system
+from services.rectification_history import rectification_history
+from services.handover_dossier import dossier_documents, handover_dossier
 from services.review_store import (
     get_review_run_detail,
     get_review_run_raw,
@@ -522,6 +524,43 @@ def _review_run_response(run_id: int, raw: bool, compact: bool = False):
     if result is None:
         raise HTTPException(status_code=404, detail="审核记录不存在")
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@settings_scope()
+def _dossier_response(run_id, documents):
+    sessions = read_sessions(SessionLocal)
+    try:
+        if documents:
+            result = dossier_documents(sessions, run_id)
+        else:
+            with sessions() as db:
+                result = handover_dossier(db, run_id)
+    except EvidencePreviewError as exc:
+        raise HTTPException(status_code=exc.http_status, detail=exc.detail()) from None
+    if result is None:
+        raise HTTPException(status_code=404, detail="审核记录不存在")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/review-runs/{run_id}/dossier")
+async def get_handover_dossier(run_id: int):
+    return await run_heavy(_dossier_response, run_id, False, wait_timeout=1)
+
+
+@app.get("/api/review-runs/{run_id}/dossier/documents")
+async def get_dossier_documents(run_id: int):
+    return await run_heavy(_dossier_response, run_id, True, wait_timeout=1)
+
+
+@app.get("/api/review-runs/{run_id}/rectification-history")
+async def get_rectification_history(run_id: int):
+    def load():
+        with SessionLocal() as db:
+            result = rectification_history(db, run_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="审核记录不存在")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    return await run_heavy(load, wait_timeout=1)
 
 
 @app.get("/api/review-runs/{run_id}/raw")

@@ -6,7 +6,7 @@
           <h2 class="label text-slate-800">整改清单</h2>
           <Badge v-if="pendingCount" variant="bad" class="num">待整改 {{ pendingCount }} 项</Badge>
         </div>
-        <p class="mt-1 text-xs text-muted-foreground">按材料域查看最新一轮。人工确认通过后，原未通过项仅供查阅。</p>
+        <p class="mt-1 text-xs text-muted-foreground">进入各域清单可查看最新一轮和跨轮追踪。人工确认通过后，原未通过项仅供查阅。</p>
       </div>
     </template>
     <EmptyState v-if="!domains.length" title="暂无审核历史" hint="完成审核后可在此查看各域整改清单。" />

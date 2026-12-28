@@ -152,6 +152,7 @@ const props = defineProps({
   position: { type: Object, default: () => ({}) },
   system: { type: Object, required: true },
   run: { type: Object, default: null },
+  incremental: Boolean,
   runs: { type: Array, default: () => [] },
   // 聚合模式：指标来自各域最新轮次的汇总，操作针对所选材料域而不是某一轮。
   aggregate: { type: Boolean, default: false },
@@ -197,7 +198,7 @@ const metrics = computed(() => {
       passed: run.passed ?? '—',
       failed: run.failed ?? '—',
       coverage: run.coverage_rate,
-      reviewType: reviewTypeText(run.review_type),
+      reviewType: props.incremental && run.review_type === 'full' ? '智能增量复审' : reviewTypeText(run.review_type),
     }
   }
   const summary = props.summary

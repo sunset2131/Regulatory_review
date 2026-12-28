@@ -201,6 +201,40 @@ def _row(scope, member, base):
     }
 
 
+def document_scopes(db, run, items):
+    """List readable document identities with one baseline walk and one scan per ZIP.
+
+    References and parse notes belong to the individual reader, not the directory.
+    Neither affects access or the material ID binding. The reader validates again.
+    """
+    if not items:
+        return []
+    # Only the chain identity is needed. The reader loads references when opened.
+    history = evidence._evidence_history(db, run, items[0], {})
+    if not history or not history[-1].full:
+        raise MaterialError("archive_missing", "审核基准链不完整。")
+    archives = [Archive(row.id, row.run_no, evidence._archive_path(row.task), set(), {}) for row in history]
+    return [Scope(run.id, run.run_no, i.id, i.item_name, run.review_type == "recheck", archives) for i in items]
+
+
+def document_rows(scopes, deadline):
+    cache = {}
+
+    def cached(archive, deadline):
+        if archive.run_id not in cache:
+            cache[archive.run_id] = _catalog(archive, deadline)
+        return cache[archive.run_id]
+
+    for scope in scopes:
+        try:
+            for member, previous in _versions(scope, deadline, catalog=cached):
+                yield scope, _row(scope, member, previous)
+        except MaterialError as exc:
+            if exc.status != "source_ambiguous":
+                raise
+            yield scope, None
+
+
 def listing(scope, deadline):
     return {
         "run_id": scope.run_id, "run_no": scope.run_no, "item_id": scope.item_id, "item_name": scope.item_name,

@@ -20,6 +20,7 @@
             </Badge>
           </div>
           <p class="text-sm leading-6">{{ confirmationLead }}</p>
+          <p v-if="confirmation.incremental" class="text-sm text-muted-foreground">本次已申请智能增量复审，实际复用情况见本轮报告。</p>
 
           <Item variant="muted" size="sm" class="flex-nowrap">
             <FileArchive class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -111,7 +112,7 @@
             </ToggleGroupItem>
           </ToggleGroup>
           <p v-if="selectedCandidate" class="text-xs leading-5">
-            将作为该系统的新一轮完整审核，保留负责人与历史。下方审核类别决定本轮材料的规则。
+            将作为该系统的新一轮审核，保留负责人与历史。下方审核类别决定本轮材料的规则。
           </p>
         </Alert>
       </Card>
@@ -150,7 +151,7 @@
             </AlertDescription>
             <Label class="leading-5">
               <Checkbox v-model="basisAccepted" :disabled="formLocked" />
-              {{ effectiveMode === 'recheck' ? '确认只复审新轮次的未通过项' : '确认以新轮次为基准重新完整审核' }}
+              {{ effectiveMode === 'recheck' ? '确认只复审新轮次的未通过项' : '确认以新轮次为基准审核完整材料包' }}
             </Label>
           </template>
         </Alert>
@@ -235,6 +236,17 @@
           <h3 id="upload-file-title" class="text-sm font-semibold">材料压缩包</h3>
           <span id="upload-file-limit" class="text-xs text-muted-foreground">仅支持 .zip，单包不超过 200 MiB</span>
         </div>
+        <FieldGroup v-if="canIncrement">
+          <Field :data-disabled="formLocked" class="gap-1">
+            <FieldLabel for="upload-incremental" class="min-h-8 cursor-pointer rounded-md max-sm:min-h-11">
+              <Checkbox id="upload-incremental" v-model="incremental" :disabled="formLocked" aria-describedby="upload-incremental-hint" />
+              智能增量复审
+            </FieldLabel>
+            <FieldDescription id="upload-incremental-hint">
+              仍需上传本域完整 ZIP。仅在材料和审核依据未变时复用上轮正常通过的结果，其余项重新审核。不勾选则全部重审。
+            </FieldDescription>
+          </Field>
+        </FieldGroup>
         <div
           role="group"
           aria-labelledby="upload-file-title"
@@ -342,7 +354,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Item, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item'
 import { Label } from '@/components/ui/label'
@@ -471,7 +483,7 @@ const subtitle = computed(() => {
   if (props.confirmation) return props.mode === 'new' ? '' : name
   if (props.mode === 'new') return '填写系统名称并选择审核类别；同名时可归入已有系统成为新一轮，或修改名称后新建。'
   if (props.mode === 'recheck') return `${name}：只复审所选材料域上一轮未通过项，已通过项沿用该域上一轮结果。`
-  return `${name}：重跑所选材料域的一次完整审核，结果另存为该域的新轮次。`
+  return `${name}：上传所选材料域的完整 ZIP，审核结果另存为该域的新轮次。`
 })
 
 // 选中同名系统后，本次实际就是「已有系统的完整审核」。
@@ -515,6 +527,10 @@ const switchReady = computed(() => !isSwitch.value
   || (Boolean(sourceDomain.value) && switchAcknowledged.value))
 const basisAccepted = ref(false)
 const targetBase = computed(() => targetSystem.value?.latest_runs_by_domain?.[domain.value] ?? null)
+const incremental = ref(false)
+const canIncrement = computed(() => effectiveMode.value === 'full' && Boolean(targetSystem.value?.id && domainExists.value))
+// 同名候选复查会返回新对象。只在系统、域或基准真正变化时撤销本次选择。
+watch([effectiveMode, () => targetSystem.value?.id, domain, targetBase], () => { incremental.value = false }, { flush: 'sync' })
 const changedTarget = computed(() => props.changedBasis?.id && props.changedBasis.id === targetSystem.value?.id
   && props.changedBasis.domain === domain.value ? props.changedBasis : null)
 const basisCurrent = computed(() => changedTarget.value?.base && changedTarget.value.base === targetBase.value)
@@ -555,6 +571,7 @@ const submitLabel = computed(() => {
       : '切换域并上传'
   }
   if (mode === 'full' && domain.value) {
+    if (canIncrement.value && incremental.value) return `更新 ${domainCategoryLabel(domain.value)}（智能增量复审）`
     return domainHasRuns(domain.value)
       ? `更新 ${domainCategoryLabel(domain.value)}（重新完整审核）`
       : `新增 ${domainCategoryLabel(domain.value)} 材料`
@@ -625,6 +642,7 @@ watch(() => props.confirmation?.error, async (error, previous) => {
 
 function resetForm() {
   basisAccepted.value = false
+  incremental.value = false
   file.value = null
   contactProblem = ''
   localError.value = props.errorMessage
@@ -926,6 +944,7 @@ async function submit() {
     // 复审也带上域：提交时会用该域的最新轮次做基准，两者必然一致。
     domain: domain.value,
     domainAction,
+    incremental: domainAction === 'update_domain' && incremental.value,
     sourceDomain: submittedSourceDomain,
   })
 }

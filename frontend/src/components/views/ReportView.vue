@@ -37,6 +37,7 @@
       </Card>
     </div>
 
+    <IncrementalReview v-if="report?.incremental_review" :key="'incremental-' + run?.id" :review="report.incremental_review" />
     <MaterialNotice :key="run?.id" report :context="report?.system_name" :issues="report?.material_preflight?.issues" @locate="locateCheckItem" />
 
     <div class="grid min-w-0 grid-cols-1 gap-4 2xl:grid-cols-[minmax(0,1fr)_320px]">
@@ -157,6 +158,7 @@ import { ArrowUpRight, ChevronsDownUp, ChevronsUpDown } from 'lucide-vue-next'
 import AppCard from '../ui/AppCard.vue'
 import AppPagination from '../ui/AppPagination.vue'
 import ScoreTrendCard from '../report/ScoreTrendCard.vue'
+import IncrementalReview from '../report/IncrementalReview.vue'
 import CheckItem from '../report/CheckItem.vue'
 import { compareScores, formatFullDate, formatPercent, formatScore, materialDomainLabel, scoreTrendSeries } from '../../lib/format'
 import { resolveCoverageRuleFamily, resolveMappedCheckItem } from '../../lib/coverageMap'

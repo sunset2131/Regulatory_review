@@ -170,7 +170,19 @@ const systems = await apiJson<{ items: System[] }>("/systems");
 
 `domain` 是业务域，S-OS 的业务域为 S、类型为 OS纳管。系统可同时属于多个域，胶囊使用集合字段；选择器使用 `review_domain`。B/M 材料相同，域由上传指定。列表筛选查询任一所属域，整体成绩与状态读 `overall_*`；原 `latest_*` 只代表最近单轮。
 
+### 登录后查看整改历程与交维档案
+
+下列 GET 路径带 `/api` 前缀，沿用网页登录会话。响应含 `system_id`、`run_id`、`run_no`、`review_domain`，切换系统、范围和轮次后需丢弃过期响应。外部只读令牌不增加访问权限。
+
+| 路径 | 用途 |
+| --- | --- |
+| `/review-runs/{run_id}/rectification-history` | 同域最近 50 轮，最多 300 个问题组。`issues[].status` 为 `new/ongoing/fixed/manual/pending`，`history` 按轮次升序，`truncated` 表示范围不完整。通过当轮 `review_item_id` 回查精简报告，不可用名称替代标识。 |
+| `/review-runs/{run_id}/dossier` | 只读 `overview/resources/operations`。统计区分沿用、空表、缺失、异常、冲突，`partial` 表示同时存在异常来源。 |
+| `/review-runs/{run_id}/dossier/documents` | `documents` 仅列可读取的常用文档，`partial` 表示资料可能不全。按 `review_item_id` 与 `material_id` 进入既有材料阅读器，服务端会再次校验。 |
+
 ## 3. 投递新材料、完整审核与复审
+
+创建上传会话时可传布尔值 `incremental`，缺省为 `false`。仅 `existing_full` 更新同材料域且提供最新 `base_run_id` 时可选，仍需完整包。上传和任务中的 `incremental` 表示申请，实际情况以单轮 `report.incremental_review` 的 `reused_count`、`reviewed_count`、`items`、`changes` 为准。`changes=null` 表示无可信旧清单，不能解释为没有变化。旧页面无须传新参数。
 
 ### 大文件异步上传（推荐）
 
@@ -202,6 +214,7 @@ type UploadSession = {
   id: string;
   status: "created" | "uploading" | "validating" | "awaiting_confirmation" | "review_queued" | "failed" | "cancelled";
   file_size: number;
+  incremental?: boolean;
   received_bytes: number;
   progress: number;
   review_task_id: number | null;
@@ -230,6 +243,7 @@ async function createReviewUpload(
     taskType: "new_full" | "existing_full" | "recheck";
     systemId?: number;
     baseRunId?: number;
+    incremental?: boolean;
     contacts?: object[];
     systemName?: string;
     reviewDomain?: "B" | "M" | "S" | "S-OS";
@@ -240,6 +254,7 @@ async function createReviewUpload(
     method: "POST",
     body: JSON.stringify({
       task_type: taskType,
+      incremental: options.incremental ?? false,
       system_id: systemId,
       base_run_id: baseRunId,
       file_name: file.name,

@@ -205,6 +205,18 @@ export function fetchReviewRun(runId, params = {}, signal) {
   return api.get(`/review-runs/${runId}`, { params, signal }).then((response) => response.data)
 }
 
+export function fetchRectificationHistory(runId, signal) {
+  return api.get(`/review-runs/${runId}/rectification-history`, { signal }).then(response => response.data)
+}
+
+export function fetchDossier(runId, signal) {
+  return api.get(`/review-runs/${runId}/dossier`, { signal }).then(response => response.data)
+}
+
+export function fetchDossierDocuments(runId, signal) {
+  return api.get(`/review-runs/${runId}/dossier/documents`, { signal }).then(response => response.data)
+}
+
 export function fetchItemEvidence(runId, itemId, signal) {
   return api.get(`/review-runs/${runId}/items/${itemId}/evidence`, { signal }).then((response) => response.data)
 }

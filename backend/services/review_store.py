@@ -43,6 +43,7 @@ class PreparedReviewReport:
     item_json_parts: tuple[tuple[str | None, ...], ...]
     summary_json: str
     identity_name: str
+    incremental_manifest_json: str | None = None
 
 
 def _json_with_evidence(item: dict, current: bool) -> tuple[str | None, ...]:
@@ -965,6 +966,7 @@ def _stage_full_review_to_system(
         target_item_names_json=None,
         merged_report_json="{}",
         raw_report_json="{}",
+        incremental_manifest_json=prepared.incremental_manifest_json,
     )
     db.add(run)
     db.flush()

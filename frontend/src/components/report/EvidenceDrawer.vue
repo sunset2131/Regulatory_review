@@ -649,7 +649,18 @@ function loadMaterials(token = interactionSeq) {
 // 每次打开抽屉只自动选择一次：先证据，证据没有原生候选才查全部材料。
 // 不回退到 Markdown；自动预览失败也只留给用户手动重试。
 async function autoSelectFirstNative(token) {
-  if (!isCurrentOpen(token)) return
+  if (props.item?.initial_material_id || props.item?.initial_workbook_file || !isCurrentOpen(token)) return
+  const field = props.item?.initial_field_name
+  if (field) {
+    const matches = rows.value.filter(row => row.field_name === field)
+    if (matches.length === 1) {
+      const row = matches[0]
+      if (nativeAvailable(row)) return loadPreview(row, 'evidence', { auto: true, token })
+      if (markdownAvailable(row)) return chooseMode(row, 'evidence', 'markdown')
+    }
+    autoNote.value = '无法唯一定位该字段的依据，请在材料栏核对。'
+    return
+  }
   const evidence = rows.value.find(nativeAvailable)
   if (evidence) {
     await loadPreview(evidence, 'evidence', { auto: true, token })
@@ -677,6 +688,23 @@ async function autoSelectFirstNative(token) {
   await loadPreview(material, 'material', { auto: true, token })
 }
 
+// An archive shortcut is bound to one exact file. Never substitute the first
+// result if the archive has been replaced or the file is no longer readable.
+async function openDossierFile(id, token) {
+  listMode.value = 'materials'
+  const result = await loadMaterials(token)
+  if (!result || !isCurrentOpen(token)) return
+  const matches = materials.value.filter(row => id
+    ? row.id === id
+    : row.file_name === props.item.initial_workbook_file && row.evidence_run_id === props.runId)
+  if (matches.length === 1) {
+    const row = matches[0]
+    if (nativeAvailable(row)) return loadPreview(row, 'material', { auto: true, token })
+    if (markdownAvailable(row)) return chooseMode(row, 'material', 'markdown')
+  }
+  autoNote.value = '指定文档已变更或不可读取，请重新核对材料。'
+}
+
 function switchList(next) {
   if (next === listMode.value || (next !== 'evidence' && next !== 'materials')) return
   beginUserAction()
@@ -699,6 +727,9 @@ function retryMaterials() {
   beginUserAction()
   resetPreview()
   if (materialsTask) return
+  if (props.item?.initial_material_id || props.item?.initial_workbook_file) {
+    return void openDossierFile(props.item.initial_material_id, interactionSeq)
+  }
   void loadMaterials()
 }
 
@@ -802,12 +833,18 @@ function retryPreview() {
 }
 
 watch(
-  () => [props.open, props.runId, props.item?.review_item_id],
+  () => [props.open, props.runId, props.item?.review_item_id, props.item?.initial_material_id,
+    props.item?.initial_field_name, props.item?.initial_workbook_file],
   ([open]) => {
     beginUserAction()
     resetAll()
     listOpen.value = open
-    if (open && itemId() && props.runId != null) void loadEvidence(interactionSeq)
+    if (open && itemId() && props.runId != null) {
+      if (props.item.initial_material_id || props.item.initial_workbook_file) {
+        void openDossierFile(props.item.initial_material_id, interactionSeq)
+      }
+      else void loadEvidence(interactionSeq)
+    }
   },
   { immediate: true },
 )

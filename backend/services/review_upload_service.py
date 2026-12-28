@@ -23,6 +23,7 @@ from services.review_task_service import (
     _ensure_queue_capacity,
     _ensure_system_exists,
     _validate_task_identity,
+    validate_incremental_request,
     validated_task_contacts,
 )
 from services.upload_expiry import cleanup_terminal_upload_archives, expire_uploads, expired_upload_filter, expired_upload_message
@@ -76,6 +77,7 @@ def create_upload(
     material_domain_action: str | None = None,
     source_review_domain: str | None = None,
     source_base_run_id: int | None = None,
+    incremental: bool = False,
 ) -> ReviewUpload:
     if type(file_size) is not int or file_size <= 0:
         raise ReviewUploadError(400, "REVIEW_UPLOAD_SIZE_INVALID", "文件大小必须为正整数。")
@@ -101,6 +103,7 @@ def create_upload(
     expire_uploads(db)
     begin_write(db)
     try:
+        validate_incremental_request(incremental, task_type, base_run_id, selected_review, material_domain_action)
         _validate_upload_identity(db, task_type, system_id, base_run_id, review_domain=selected_review)
         contacts = validated_task_contacts(db, task_type, contacts)
         material_domain_action, source_review_domain, source_base_run_id = validate_action(
@@ -168,6 +171,7 @@ def create_upload(
     upload = ReviewUpload(
         id=token,
         task_type=task_type,
+        incremental=incremental,
         system_id=system_id,
         base_run_id=base_run_id,
         requested_domain=selected_domain,
@@ -461,8 +465,11 @@ def queue_review_task(
         if upload.requested_system_name:
             ensure_new_name(db, upload.requested_system_name, exclude_upload_id=upload.id)
         contacts = validated_task_contacts(db, upload.task_type, json.loads(upload.contacts_json or "[]"))
+        feedback = {"material_preflight": material_preflight} if material_preflight else {}
+        if upload.incremental:
+            feedback["incremental"] = True
         task = ReviewTask(
-            material_feedback_json=json.dumps({"material_preflight": material_preflight}, ensure_ascii=False) if material_preflight else None,
+            material_feedback_json=json.dumps(feedback, ensure_ascii=False) if feedback else None,
             contacts_version=db.get(System, upload.system_id).contacts_version if upload.system_id is not None else None,
             task_type=upload.task_type,
             status="queued",
@@ -513,6 +520,7 @@ def upload_to_dict(upload: ReviewUpload) -> dict:
         "id": upload.id,
         "status": upload.status,
         "task_type": upload.task_type,
+        "incremental": bool(upload.incremental),
         "system_id": upload.system_id,
         "requested_system_name": upload.requested_system_name,
         "base_run_id": upload.base_run_id,
@@ -557,6 +565,7 @@ def _validate_upload_identity(
     upload = db.get(ReviewUpload, exclude_upload_id) if exclude_upload_id else None
     selected = upload.requested_review_domain if upload else review_domain
     if upload is not None:
+        validate_incremental_request(upload.incremental, task_type, base_run_id, selected, upload.material_domain_action)
         validate_action(
             db, task_type=task_type, system_id=system_id, target_domain=selected,
             base_run_id=base_run_id, action=upload.material_domain_action,

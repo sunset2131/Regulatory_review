@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -35,7 +35,7 @@ from services.review_store import (
     stage_full_review_for_system,
     stage_recheck_review,
 )
-from services.review_task_service import mark_task_failed
+from services.review_task_service import ReviewTaskError, mark_task_failed, validate_incremental_request
 from services.workbook_extraction_service import TEMPLATES, extract_workbooks, prepare_run_extractions, stage_run_extractions
 from services.system_identity import SystemIdentityError, ensure_new_name
 from services.review_counts import run_item_count
@@ -73,6 +73,7 @@ class TaskInput:
     material_domain_action: str | None = None
     source_review_domain: str | None = None
     source_base_run_id: int | None = None
+    incremental: bool = False
 
 
 class ReviewTaskRunError(Exception):
@@ -161,8 +162,10 @@ def _load_task_input(
             db.commit()
 
         source_path = _resolve_source_path(task.source_file_path)
+        feedback = json.loads(task.material_feedback_json or "{}")
         return TaskInput(
-            material_preflight=json.loads(task.material_feedback_json or "{}").get("material_preflight"),
+            material_preflight=feedback.get("material_preflight"),
+            incremental=feedback.get("incremental") is True,
             id=task.id,
             task_type=task.task_type,
             system_id=task.system_id,
@@ -209,11 +212,30 @@ def _inherited_hosts(db, task, basis):
     return evidence if evidence.inventory.by_name else None
 
 
+def _incremental_base(run: ReviewRun, review_domain: str) -> dict:
+    """Only a complete full review can supply reusable results. Older runs still allow a fresh review."""
+    base = {"run_id": run.id, "run_no": run.run_no, "report": {}, "manifest": {}}
+    if run.review_type != "full":
+        return base
+    try:
+        report = json.loads(run.merged_report_json)
+        validate_full_report(report, review_domain)
+        base["report"] = report
+        manifest = json.loads(run.incremental_manifest_json or "{}")
+        if isinstance(manifest, dict):
+            base["manifest"] = manifest
+    except (ValueError, TypeError, RecursionError):
+        # Missing, malformed or incompatible history must never block the new ZIP.
+        logger.info("增量基准缺少有效快照，本轮重新审核: run_id=%s", run.id)
+    return base
+
+
 def _calculate(
     task: TaskInput,
     session_factory: Callable[[], Session],
     pipeline_runner: Callable[..., dict],
 ) -> dict:
+    incremental_base = None
     with session_factory() as db:
         _validate_action(db, task)
         if task.task_type != "new_full" and task.base_run_id is not None:
@@ -228,6 +250,8 @@ def _calculate(
             if _system_baseline(db, system, selected)[1] != task.base_run_id:
                 code = "RECHECK_BASE_RUN_STALE" if task.task_type == "recheck" else "REVIEW_BASE_RUN_STALE"
                 raise ReviewTaskRunError(code, "该材料域已有更新轮次，请刷新后重新提交。")
+            if task.incremental:
+                incremental_base = _incremental_base(base_run, selected)
         if task.task_type == "new_full" and task.requested_system_name:
             try:
                 ensure_new_name(db, task.requested_system_name, exclude_task_id=task.id)
@@ -245,12 +269,23 @@ def _calculate(
         if task.task_type != "recheck":
             review_domain = task.requested_review_domain or task.requested_domain
             kwargs = {"requested_domain": review_domain} if review_domain else {}
+            manifest = None
             if parsed is not None:
                 kwargs["parsed_workbooks"] = parsed
+                manifest = {}
+                kwargs["manifest_out"] = manifest
+            if incremental_base is not None:
+                kwargs["incremental_base"] = incremental_base
             report = pipeline_runner(zip_bytes, **kwargs)
             validate_full_report(report, review_domain)
             category = report.get("review_domain") or review_domain or report.get("domain")
-            return {"report": report, "extractions": parsed if parsed is not None else _extract_workbooks(zip_bytes, category, strict=task.material_domain_action == "switch_domain")}
+            return {
+                "report": report,
+                "manifest": manifest,
+                "extractions": parsed if parsed is not None else _extract_workbooks(
+                    zip_bytes, category, strict=task.material_domain_action == "switch_domain",
+                ),
+            }
 
         with session_factory() as db:
             basis = get_recheck_basis(
@@ -327,6 +362,8 @@ def _persist_result(
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "系统名称参数已发生变化。")
             if (task.material_domain_action, task.source_review_domain, task.source_base_run_id) != (task_input.material_domain_action, task_input.source_review_domain, task_input.source_base_run_id):
                 raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "域操作参数已发生变化。")
+            if (json.loads(task.material_feedback_json or "{}").get("incremental") is True) != task_input.incremental:
+                raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "增量复审选择已发生变化。")
             _validate_action(db, task_input)
             if task_input.material_domain_action == "switch_domain":
                 for category in sorted((task_input.source_review_domain, task_input.requested_review_domain)):
@@ -487,8 +524,9 @@ def _persist_result(
 
 
 def _validate_action(db, task):
-    from services.review_task_service import ReviewTaskError
     try:
+        validate_incremental_request(task.incremental, task.task_type, task.base_run_id,
+                                     task.requested_review_domain, task.material_domain_action)
         validate_action(db, task_type=task.task_type, system_id=task.system_id,
                         target_domain=task.requested_review_domain or task.requested_domain,
                         base_run_id=task.base_run_id, action=task.material_domain_action,
@@ -565,6 +603,9 @@ def _prepare_result(session_factory, task_input, result):
         prepared = prepare_review_report(report)
     else:
         raise ReviewTaskRunError("REVIEW_TASK_PAYLOAD_INVALID", "审核任务类型不正确。")
+
+    if task_input.task_type in {"new_full", "existing_full"} and result.get("manifest"):
+        prepared = replace(prepared, incremental_manifest_json=_json_dumps(result["manifest"]))
 
     with session_factory() as db:
         system = _find_target_system(db, task_input, prepared)

@@ -4,7 +4,7 @@ SQLAlchemy ORM models for audit history.
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from services.system_service import normalize_system_name
@@ -105,6 +105,7 @@ class ReviewRun(Base):
     target_item_names_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     merged_report_json: Mapped[str] = mapped_column(Text, nullable=False)
     raw_report_json: Mapped[str] = mapped_column(Text, nullable=False)
+    incremental_manifest_json: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False, index=True)
 
     system: Mapped["System"] = relationship(back_populates="runs")
@@ -215,6 +216,7 @@ class ReviewUpload(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     task_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    incremental: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     system_id: Mapped[int | None] = mapped_column(ForeignKey("systems.id"), nullable=True)
     base_run_id: Mapped[int | None] = mapped_column(ForeignKey("review_runs.id"), nullable=True)
     requested_domain: Mapped[str | None] = mapped_column(String(8), nullable=True)

@@ -203,6 +203,7 @@
                   :unavailable="resolvingHistory || !!detailError"
                   :system="selectedSystem"
                   :run="isAggregate ? null : selectedRun"
+                  :incremental="Boolean(report?.incremental_review)"
                   :runs="runs"
                   :aggregate="isAggregate"
                   :scope="reviewScope"
@@ -301,17 +302,17 @@
                     </div>
                     <TabsContent :key="activeTab" :value="activeTab" data-system-panel class="min-w-0">
                       <Alert v-if="downloadError" variant="destructive">{{ downloadError }}</Alert>
-                      <Alert v-if="reportError && !isAggregate && ['report', 'rectification'].includes(activeTab)" variant="destructive" class="flex flex-wrap items-center justify-between gap-3">
+                      <Alert v-if="reportError && !isAggregate && reportTab" variant="destructive" class="flex flex-wrap items-center justify-between gap-3">
                         {{ reportError }}
                         <Button type="button" variant="outline" size="sm" @click="ensureSelectedReport">重新加载报告</Button>
                       </Alert>
 
                       <!-- 聚合视图有自己的骨架屏，这里的轮次报告骨架只在单轮模式下用 -->
-                      <div v-else-if="(runsLoading || (reportLoading && !report && !isAggregate)) && ['report', 'rectification'].includes(activeTab)" class="space-y-3 p-3 sm:p-5">
+                      <div v-else-if="panelLoading" class="space-y-3 p-3 sm:p-5">
                         <Skeleton v-for="n in 4" :key="n" class="h-16" />
                       </div>
                       <template v-else>
-                        <div :key="`${activeTab}-${reviewMode}`" data-panel-body class="min-w-0 p-3 sm:p-5" :class="reportLoading && !isAggregate && 'opacity-60'">
+                        <div :key="`${activeTab}-${reviewMode}`" data-panel-body class="min-w-0 p-3 sm:p-5" :class="reportLoading && !isAggregate && activeTab !== 'dossier' && 'opacity-60'">
                           <AggregateReportView
                             v-if="activeTab === 'report' && isAggregate"
                             :scope="reviewScope"
@@ -383,6 +384,18 @@
                               @recheck="openUpload('recheck', uploadDomainForActions, selectedSystem?.display_name || selectedSystem?.system_name || '')"
                             />
                           </template>
+                          <DossierView
+                            v-else-if="activeTab === 'dossier'"
+                            :system="selectedSystem"
+                            :runs="runs"
+                            :aggregate="isAggregate"
+                            :run-id="runId"
+                            :scope="reviewScope"
+                            @open-item="openEvidence"
+                            @open-extracted="openDossierTab('extracted', $event)"
+                            @open-rectification="openDossierTab('rectification', $event)"
+                            @refresh="refreshAll"
+                          />
                           <ContactsView
                             v-else-if="activeTab === 'contacts'"
                             :key="systemId"
@@ -575,7 +588,7 @@ import { isRegisterView, useWorkspaceNavigation } from './composables/useWorkspa
 import { useWorkspaceMotion } from './composables/useWorkspaceMotion'
 import { resolveSequence, systemIds } from './lib/systemSequence'
 import {
-  Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch,
+  Boxes, LayoutDashboard, ListChecks, FileBarChart, ScanSearch, FolderOpen,
   ListTodo, Users, SquareTerminal, CircleAlert, CircleCheck, CircleX, ShieldCheck, X, Clock3, BookUser, Calculator, Settings, FileWarning, LoaderCircle,
 } from 'lucide-vue-next'
 import MaterialNotice from './components/tasks/MaterialNotice.vue'
@@ -632,6 +645,7 @@ const MilestoneView = lazyView(() => import('./components/views/MilestoneView.vu
 const MonitorCommandsView = lazyView(() => import('./components/views/MonitorCommandsView.vue'))
 const RectificationView = lazyView(() => import('./components/views/RectificationView.vue'))
 const RectificationDomains = lazyView(() => import('./components/views/RectificationDomains.vue'))
+const DossierView = lazyView(() => import('./components/views/DossierView.vue'))
 const ExtractedView = lazyView(() => import('./components/views/ExtractedView.vue'))
 const SettingsView = lazyView(() => import('./components/views/SettingsView.vue'))
 
@@ -669,6 +683,7 @@ const tabs = [
   { key: 'extracted', label: '信息提取', icon: ScanSearch },
   { key: 'monitor', label: '监控命令参考', icon: SquareTerminal },
   { key: 'rectification', label: '整改清单', icon: ListTodo },
+  { key: 'dossier', label: '交维档案', icon: FolderOpen },
   { key: 'contacts', label: '负责人', icon: Users },
   { key: 'progress', label: '交维历程', icon: Clock3 },
 ]
@@ -981,6 +996,9 @@ const canAggregate = computed(() => reviewScopeOptions.value.length > 1)
 const isAggregate = computed(() => canAggregate.value
   && reviewScope.value === 'all'
   && reviewMode.value === 'aggregate')
+const reportTab = computed(() => ['report', 'rectification'].includes(activeTab.value))
+const panelLoading = computed(() => activeTab.value === 'dossier' ? runsLoading.value
+  : reportTab.value && (runsLoading.value || (reportLoading.value && !report.value && !isAggregate.value)))
 
 // 审核历史跟随查看范围：范围是具体材料域时只列该域的轮次，与「看该域最新一轮」保持一致。
 const visibleRuns = computed(() => (reviewScope.value === 'all'
@@ -1175,8 +1193,8 @@ async function loadDetail(id, target, current) {
     }
     // 核对系统与目标轮次后才开放内容，避免展示同一系统上一轮可操作的缓存。
     resolvingHistory.value = false
-    // 名单和进度不依赖报告正文。打开目标页签后，报告可继续在后台读取。
-    const independentTab = target.tab === 'contacts' || target.tab === 'progress'
+    // 这些页签不依赖报告正文。打开目标页签后，报告可继续在后台读取。
+    const independentTab = ['contacts', 'progress', 'dossier'].includes(target.tab)
     if (independentTab) openTab(target.tab)
     if (run) {
       reviewMode.value = 'single'
@@ -1224,6 +1242,22 @@ function openSystem(system, ordered) {
 function activateWorkspaceTab(key) {
   if (key !== activeTab.value) revealTab()
   openTab(key)
+}
+
+// 总入口保留查看范围。具体字段和遗留问题则回到原域、原轮次。
+async function openDossierTab(tabKey, entry) {
+  if (entry) {
+    const run = runs.value.find(row => row.id === entry.runId)
+    if (systemId.value !== entry.systemId || !run || run.run_no !== entry.runNo
+      || reviewDomainOf(run.review_domain || run.domain) !== entry.domain) return
+    syncSystemReviewScope(entry.domain)
+    void openRound(run.id)
+  }
+  activateWorkspaceTab(tabKey)
+  await nextTick()
+  const tab = tabScroll.value?.querySelector('[role="tab"][aria-selected="true"]')
+  tab?.focus({ preventScroll: true })
+  tab?.scrollIntoView({ block: 'start', inline: 'nearest' })
 }
 
 function openTab(key) {

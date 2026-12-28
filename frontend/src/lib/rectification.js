@@ -75,6 +75,11 @@ export function rectificationItems(report) {
   })
   for (const item of items) {
     if (duplicates.has(item.check)) item.check = null
+    // 精简清单没有核对明细，消歧后才可从同轮检查项补充。复制仍使用清单原建议。
+    if (item.check) {
+      item.workbook_validation ??= item.check.workbook_validation
+      item.host_check_skipped ??= item.check.host_check_skipped
+    }
   }
   return items
 }

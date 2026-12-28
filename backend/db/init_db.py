@@ -104,6 +104,8 @@ def _migrate_review_progress() -> None:
             if name not in columns:
                 connection.exec_driver_sql(f'ALTER TABLE review_tasks ADD COLUMN "{name}" {definition}')
         run_columns = {column["name"] for column in inspect(connection).get_columns("review_runs")}
+        if "incremental_manifest_json" not in run_columns:
+            connection.exec_driver_sql("ALTER TABLE review_runs ADD COLUMN incremental_manifest_json TEXT")
         if "summary_cache_json" not in run_columns:
             connection.exec_driver_sql("ALTER TABLE review_runs ADD COLUMN summary_cache_json TEXT")
         connection.exec_driver_sql("UPDATE review_runs SET summary_cache_json = CASE WHEN json_valid(merged_report_json) THEN json_extract(merged_report_json, '$.summary') ELSE '{}' END WHERE summary_cache_json IS NULL")
@@ -210,6 +212,8 @@ def _migrate_upload_fields() -> None:
                 connection.exec_driver_sql("ALTER TABLE review_tasks ADD COLUMN material_feedback_json TEXT")
             if table == "review_uploads" and "preflight_json" not in columns:
                 connection.exec_driver_sql("ALTER TABLE review_uploads ADD COLUMN preflight_json TEXT")
+            if table == "review_uploads" and "incremental" not in columns:
+                connection.exec_driver_sql("ALTER TABLE review_uploads ADD COLUMN incremental BOOLEAN NOT NULL DEFAULT 0")
 
 
 def _migrate_milestone_requested_version() -> None:

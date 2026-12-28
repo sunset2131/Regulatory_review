@@ -125,6 +125,17 @@ class ReviewXlsxTest(unittest.TestCase):
     def workbook(self):
         return load_workbook(BytesIO(build_review_xlsx(self.run, self.report)), data_only=False)
 
+    def test_incremental_summary_and_reasons(self):
+        from services import pdf_report
+        self.report["incremental_review"] = dict(base_run_no=9, reused_count=1, reviewed_count=0,
+            items=[dict(item_name="巡检服务", reused=True, reason="检索依据一致")])
+        rows = [cell.value for cell in self.workbook().worksheets[0]["B"]]
+        self.assertIn("第 9 轮", rows)
+        self.assertIn("复用 · 检索依据一致", rows)
+        with patch.object(pdf_report, "_table", wraps=pdf_report._table) as table:
+            self.assertTrue(pdf_report.build_review_pdf(self.run, self.report).startswith(b"%PDF"))
+            self.assertIn(["增量基准", "第 9 轮", "复用/重审", "1 / 0"], table.call_args_list[0].args[0])
+
     def test_preflight_reminders_reach_summary_and_pdf(self):
         from services import pdf_report
         self.report["material_preflight"] = {"issues": [{"item_name": "巡检服务", "message": "缺少目录"}]}

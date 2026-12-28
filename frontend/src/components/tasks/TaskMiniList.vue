@@ -129,7 +129,7 @@ const rows = computed(() => {
       hasDetail: Boolean(task.source_file_name || task.finished_at || progress?.currentFile || progress?.heartbeatAgo
         || (task.status === 'failed' && task.error_message)),
       name: task.system_display_name || task.requested_system_name || task.system_name || task.source_file_name || taskTargetText(task),
-      detail: [taskTypeText(task.task_type), taskDomainText(task), task.run_no && '第 ' + task.run_no + ' 轮'].filter(Boolean).join(' · '),
+      detail: [taskTypeText(task.task_type, task.incremental), taskDomainText(task), task.run_no && '第 ' + task.run_no + ' 轮'].filter(Boolean).join(' · '),
       time: task.created_at || task.finished_at,
       result: task.status === 'succeeded' && ['passed', 'failed', 'warning'].includes(task.review_status) ? task.review_status : null,
       score: task.status === 'succeeded' ? scoreValue(task.average_score) : null,

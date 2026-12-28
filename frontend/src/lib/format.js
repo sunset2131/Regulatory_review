@@ -265,7 +265,8 @@ export function reviewTypeText(type) {
   return REVIEW_TYPES[type] || '完整审核'
 }
 
-export function taskTypeText(value) {
+export function taskTypeText(value, incremental = false) {
+  if (value === 'existing_full' && incremental === true) return '已申请智能增量复审'
   return TASK_TYPES[value] || '审核任务'
 }
 

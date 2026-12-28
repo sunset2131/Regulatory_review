@@ -4,7 +4,7 @@
       <template #header>
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <h2 class="label text-slate-800">整改清单</h2>
+            <h2 class="label text-foreground">整改清单</h2>
             <Badge v-if="runId" :variant="context.manual ? 'info' : run?.status === 'failed' ? 'bad' : 'neutral'">{{ context.status }}</Badge>
             <Badge v-if="runId && !isLatest" variant="neutral">历史只读</Badge>
           </div>
@@ -15,14 +15,21 @@
           <p v-if="context.manual" class="mt-1 text-xs text-muted-foreground">{{ context.manualNote }}，不计入待整改。</p>
         </div>
       </template>
-      <template v-if="items.length" #actions>
-        <Button variant="outline" size="sm" class="max-w-full whitespace-normal" :disabled="!filteredItems.length || feedback?.state === 'pending'"
+      <template v-if="items.length || (runId && run && system)" #actions>
+        <Button v-if="runId && run && system" variant="secondary" size="sm"
+          :aria-expanded="historyOpen" :aria-controls="historyOpen ? historyId : undefined"
+          @click="historyOpen = !historyOpen">
+          <History data-icon="inline-start" aria-hidden="true" />
+          跨轮追踪
+          <component :is="historyOpen ? ChevronUp : ChevronDown" data-icon="inline-end" aria-hidden="true" />
+        </Button>
+        <Button v-if="items.length" variant="outline" size="sm" class="max-w-full whitespace-normal" :disabled="!filteredItems.length || feedback?.state === 'pending'"
           @click="copyList('filtered')"
         >
           <component :is="copied('filtered') ? Check : Copy" data-icon="inline-start" />
           {{ copied('filtered') ? '已复制' : '复制' }}当前筛选的 {{ filteredItems.length }} 项
         </Button>
-        <Button variant="outline" size="sm" class="max-w-full whitespace-normal" :disabled="feedback?.state === 'pending'" @click="copyList('all')">
+        <Button v-if="items.length" variant="outline" size="sm" class="max-w-full whitespace-normal" :disabled="feedback?.state === 'pending'" @click="copyList('all')">
           <component :is="copied('all') ? Check : Copy" data-icon="inline-start" />
           {{ copied('all') ? '已复制' : '复制' }}本轮全部 {{ items.length }} 项
         </Button>
@@ -41,6 +48,10 @@
       </Alert>
     </AppCard>
 
+    <RectificationHistory v-if="historyOpen && run && system" :id="historyId" :key="runId"
+      :run="run" :system-id="system.id"
+      @open-item="$emit('open-item', $event)" @open-fields="$emit('open-fields', $event)" />
+
     <EmptyState v-if="!runId" title="选择审核历史后查看整改项。" />
     <EmptyState v-else-if="missingDetails"
       title="未取得本轮整改明细" hint="请重新加载报告后再查看。" />
@@ -53,13 +64,13 @@
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0 flex-[1_1_16rem]">
             <div class="flex flex-wrap items-center gap-2">
-              <h3 class="text-base font-semibold text-slate-900">{{ item.item_name || '未命名检查项' }}</h3>
+              <h3 class="text-base font-semibold text-foreground">{{ item.item_name || '未命名检查项' }}</h3>
               <StatusBadge kind="priority" :value="item.priority" />
             </div>
-            <p class="mt-1 text-xs leading-5" :class="item.check ? 'text-muted-foreground' : 'text-amber-800'">
+            <p class="mt-1 text-xs leading-5" :class="item.check ? 'text-muted-foreground' : 'text-warning'">
               来源 · {{ sourceLabel(item.check) }}
             </p>
-            <p class="mt-2 text-sm leading-6 text-slate-600">{{ item.reason || '暂无审核说明。' }}</p>
+            <p class="mt-2 text-sm leading-6 text-secondary-foreground">{{ item.reason || '暂无审核说明。' }}</p>
           </div>
 
           <div class="flex max-w-full flex-wrap items-center gap-2.5">
@@ -84,78 +95,14 @@
               </Button>
             </div>
 
-            <div class="rounded-[var(--radius-ctl)] border border-slate-200/60 bg-slate-50/70 px-4 py-2 text-center">
+            <div class="rounded-[var(--radius-ctl)] border border-border bg-muted px-4 py-2 text-center">
               <p class="text-xs text-muted-foreground">评分</p>
-              <p class="num text-xl font-bold text-slate-900">{{ formatScore(item.score) }}</p>
+              <p class="num text-xl font-bold text-foreground">{{ formatScore(item.score) }}</p>
             </div>
           </div>
         </div>
 
-        <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <!-- 缺失字段与语义审查 -->
-          <div class="space-y-3 rounded-xl border border-slate-100 bg-slate-50/50 p-3.5">
-            <div>
-              <h4 class="text-xs font-semibold text-slate-500">缺失字段</h4>
-              <div v-if="item.critical_missing_fields?.length || item.optional_missing_fields?.length || item.missing_fields?.length" class="mt-2 space-y-1.5">
-                <div v-if="item.critical_missing_fields?.length" class="flex flex-wrap items-center gap-1">
-                  <span class="rounded bg-rose-100 px-1.5 py-0.2 text-xs font-semibold text-rose-700">关键缺失</span>
-                  <Badge v-for="field in item.critical_missing_fields" :key="'crit-'+field" variant="bad" class="max-w-full whitespace-normal break-all">{{ field }}</Badge>
-                </div>
-                <div v-if="item.optional_missing_fields?.length" class="flex flex-wrap items-center gap-1">
-                  <span class="rounded bg-amber-100 px-1.5 py-0.2 text-xs font-semibold text-amber-700">普通缺失</span>
-                  <Badge v-for="field in item.optional_missing_fields" :key="'opt-'+field" variant="warn" class="max-w-full whitespace-normal break-all">{{ field }}</Badge>
-                </div>
-                <div v-if="!item.critical_missing_fields?.length && !item.optional_missing_fields?.length && item.missing_fields?.length" class="flex flex-wrap gap-1.5">
-                  <Badge v-for="field in item.missing_fields" :key="field" variant="bad" class="max-w-full whitespace-normal break-all">{{ field }}</Badge>
-                </div>
-              </div>
-              <p v-else class="mt-2 text-xs text-muted-foreground">无缺失字段。</p>
-            </div>
-
-            <!-- 语义审查问题 -->
-            <div v-if="item.semantic_findings?.length || item.critical_semantic_findings?.length" class="border-t border-slate-200/60 pt-2.5">
-              <h4 class="text-xs font-semibold text-slate-500">语义问题</h4>
-              <ul class="mt-1.5 space-y-1.5">
-                <li
-                  v-for="(f, fi) in getSemanticFindings(item)"
-                  :key="fi"
-                  class="rounded border bg-white p-2 text-xs leading-normal"
-                  :class="f.is_critical ? 'border-rose-200 text-rose-800' : 'border-slate-200 text-slate-700'"
-                >
-                  <div class="flex items-center gap-1 font-semibold">
-                    <span v-if="f.is_critical" class="rounded bg-rose-100 px-1 text-xs text-rose-700">阻断</span>
-                    <span>{{ f.field }}</span>
-                  </div>
-                  <p class="mt-0.5 text-slate-600">{{ f.issue }}</p>
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          <!-- 整改建议 -->
-          <div class="rounded-xl border border-blue-100/60 bg-blue-50/30 p-3.5">
-            <h4 class="text-xs font-semibold text-blue-900">整改建议</h4>
-            <ol v-if="item.suggestions?.length" class="mt-2 space-y-1.5">
-              <li v-for="(s, i) in item.suggestions" :key="i" class="flex gap-2 rounded-lg bg-blue-50/80 px-2.5 py-1.5 text-xs leading-5 text-blue-900">
-                <span class="shrink-0 font-semibold">{{ i + 1 }}.</span>
-                <span class="min-w-0 break-words">{{ s }}</span>
-              </li>
-            </ol>
-            <p v-else class="mt-2 text-xs text-muted-foreground">无整改建议。</p>
-          </div>
-
-          <!-- 扣分原因 -->
-          <div class="rounded-xl border border-amber-100/60 bg-amber-50/30 p-3.5">
-            <h4 class="text-xs font-semibold text-amber-900">扣分原因</h4>
-            <ol v-if="item.deductions?.length" class="mt-2 space-y-1.5">
-              <li v-for="(d, i) in item.deductions" :key="i" class="flex gap-2 rounded-lg bg-amber-50/80 px-2.5 py-1.5 text-xs leading-5 text-amber-900">
-                <span class="shrink-0 font-semibold">•</span>
-                <span class="min-w-0 break-words">{{ d.reason || '未给出原因' }}</span>
-              </li>
-            </ol>
-            <p v-else class="mt-2 text-xs text-muted-foreground">无扣分项。</p>
-          </div>
-        </div>
+        <CheckResultDetails :item="item" class="mt-4 rounded-xl border" />
       </AppCard>
     </div>
   </div>
@@ -167,8 +114,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { Textarea } from '@/components/ui/textarea'
-import { computed, ref, watch } from 'vue'
-import { Check, Copy, FileSearch, ListTree, RefreshCw } from 'lucide-vue-next'
+import { computed, ref, useId, watch } from 'vue'
+import { Check, ChevronDown, ChevronUp, Copy, FileSearch, History, ListTree, RefreshCw } from 'lucide-vue-next'
+import CheckResultDetails from '../report/CheckResultDetails.vue'
+import RectificationHistory from './RectificationHistory.vue'
 import AppCard from '../ui/AppCard.vue'
 import EmptyState from '../ui/EmptyState.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
@@ -188,6 +137,8 @@ const props = defineProps({
 defineEmits(['open-item', 'open-fields', 'recheck'])
 
 const priorityFilter = ref('all')
+const historyId = useId()
+const historyOpen = ref(false)
 const { feedback, copy, resetCopy } = useCopyFeedback()
 const context = computed(() => rectificationContext(props.system, props.run, props.report, props.isLatest))
 const items = computed(() => rectificationItems(props.report))
@@ -206,20 +157,15 @@ const filteredItems = computed(() => priorityFilter.value === 'all'
   ? items.value
   : items.value.filter(item => item.priority === priorityFilter.value))
 
-watch([() => props.system?.id, () => props.runId], () => { priorityFilter.value = 'all' })
+watch([() => props.system?.id, () => props.runId], () => {
+  priorityFilter.value = 'all'
+  historyOpen.value = false
+})
 watch([context, items, priorityFilter], resetCopy)
 
 function hasFields(check) {
   const fields = check?.fields
   return Boolean(fields && typeof fields === 'object' && !Array.isArray(fields) && Object.keys(fields).length)
-}
-
-function getSemanticFindings(item) {
-  const critical = (item.critical_semantic_findings || []).map((f) => ({ ...f, is_critical: true }))
-  const normal = (item.semantic_findings || [])
-    .filter((f) => !critical.some((c) => c.field === f.field && c.issue === f.issue))
-    .map((f) => ({ ...f, is_critical: false }))
-  return [...critical, ...normal]
 }
 
 function copied(key) {

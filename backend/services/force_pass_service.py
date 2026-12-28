@@ -75,6 +75,8 @@ def force_pass_system(
     category = category_fields(stored_review_domain(base_run.review_domain, base_run.domain))
     merged_report.pop("material_preflight", None)
     raw_report.pop("material_preflight", None)
+    for report in (merged_report, raw_report):
+        report.pop("incremental_review", None)
     merged_report.update(category)
     raw_report.update(category)
     merged_report["force_pass"] = True

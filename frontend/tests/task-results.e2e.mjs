@@ -11,8 +11,10 @@ export default async function taskResults(page, prefix, output) {
   ]
   const results = [
     { ...common, id: 9, system_display_name: '巡检系统001', status: 'succeeded', review_status: 'failed', run_no: 2, average_score: 0, system_id: 1, review_run_id: 91 },
-    { ...common, id: 8, system_display_name: '归档', status: 'failed', review_status: 'passed', average_score: 100, error_message: '归档失败。' + '请检查文档转换服务的连接。'.repeat(14) },
+    { ...common, id: 8, system_display_name: '归档', status: 'failed', review_status: 'passed', average_score: 100, error_message: '归档失败。\n' + '请检查文档转换服务的连接。'.repeat(14) },
     { ...common, id: 7, system_display_name: '旧记录', status: 'succeeded' },
+    { ...common, id: 6, task_type: 'new_full', requested_system_name: '工单服务系统', status: 'failed', source_file_name: '工单服务系统B域.zip', error_message: '服务重启导致审核任务中断，请重新提交。' },
+    { ...common, id: 5, system_display_name: '工单服务系统', status: 'failed', source_file_name: '工单服务系统.zip', error_message: '无法连接文档解析服务（DOCUMENT_SERVICE_UNREACHABLE）。' },
   ]
   systems[0].previous = [{ id: 91, run_no: 2, review_domain: 'B', status: 'failed', average_score: 0, system_id: 1 }]
   let mode = 'idle'
@@ -57,21 +59,49 @@ export default async function taskResults(page, prefix, output) {
   mode = 'ok'
   await button(main, '刷新任务').click()
   await row(12).waitFor()
-  await main.getByText('最近创建的 20 条任务中已结束 3 条').waitFor()
+  await main.getByText('最近创建的 20 条任务中已结束 5 条').waitFor()
+  await page.setViewportSize({ width: 1500, height: 1080 })
+  await row(6).getByText('服务重启导致审核任务中断，请重新提交。').waitFor()
+  const normalHeight = (await row(9).boundingBox()).height
+  for (const id of [8, 6, 5]) {
+    assert.ok((await row(id).boundingBox()).height <= normalHeight + 2, '折叠的失败任务应与完成任务等高 #' + id)
+    await button(row(id), '重新提交').waitFor()
+    if (id !== 8) assert.equal(await button(row(id), '展开完整错误').count(), 0)
+  }
   await checkText(page, '#workspace')
   await saveScreen(page, output, 'tasks-results')
   await main.getByRole('button', { name: /^处理失败/ }).click()
   assert.equal(await row(9).count(), 0)
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: async text => { window.lastErrorText = text } },
+  }))
+  await button(row(8), '复制错误').click()
+  await button(row(8), '已复制错误').waitFor()
+  assert.equal(await page.evaluate(() => window.lastErrorText), results.find(task => task.id === 8).error_message)
+  await button(row(6), '复制错误').click()
+  await button(row(6), '已复制错误').waitFor()
+  assert.equal(await page.evaluate(() => window.lastErrorText), results.find(task => task.id === 6).error_message)
   await button(row(8), '展开完整错误').click()
   assert.equal(await button(row(8), '收起错误详情').getAttribute('aria-expanded'), 'true')
+  await button(row(8), '收起错误详情').click()
+  assert.equal(await button(row(8), '展开完整错误').getAttribute('aria-expanded'), 'false')
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('denied')) } }))
   await button(row(8), '复制错误').click()
   await row(8).getByText(/复制失败/).waitFor()
+  assert.equal(await button(row(8), '收起错误详情').getAttribute('aria-expanded'), 'true')
   await main.getByRole('button', { name: /^全部/ }).click()
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
   assert.ok(await main.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+  assert.ok(await row(5).evaluate(node => node.scrollWidth <= node.clientWidth + 1))
   await saveScreen(page, output, 'tasks-mobile')
+  await row(5).scrollIntoViewIfNeeded()
+  await saveScreen(page, output, 'tasks-errors-mobile')
+  await button(row(6), '重新提交').click()
+  const upload = page.getByRole('dialog', { name: '投递新系统材料' })
+  assert.equal(await upload.getByRole('textbox', { name: '系统名称', exact: true }).inputValue(), '工单服务系统')
+  await page.keyboard.press('Escape')
+  await upload.waitFor({ state: 'hidden' })
   await button(row(9), '查看整改').click()
   await main.getByRole('heading', { name: '整改清单' }).waitFor()
   assert.equal(await main.getByRole('tab', { name: /整改清单/ }).getAttribute('aria-selected'), 'true')

@@ -5,7 +5,8 @@
         v-if="modelValue"
         class="overlay-enter fixed inset-0 flex items-center justify-center overflow-y-auto overscroll-contain bg-[color:var(--color-overlay)] p-3 sm:p-5"
         :class="layerClass"
-        @click.self="close"
+        @pointerdown.capture="pressedOverlay = $event.target === $event.currentTarget"
+        @click.self="pressedOverlay && close()"
       >
         <!-- 嵌套弹窗和原生 dialog 共用 useModalFocus，避免 DialogContent 再注册一套 Tab 和 Escape。 -->
         <section
@@ -63,6 +64,8 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue'])
 const panel = ref(null)
+// 标签切换可能在按下时缩小弹窗，松开落到遮罩时不能误关。
+const pressedOverlay = ref(false)
 const titleId = useId()
 const descriptionId = useId()
 const widths = { sm: 'max-w-md', md: 'max-w-xl', lg: 'max-w-3xl', xl: 'max-w-5xl', table: 'h-full max-w-none' }
